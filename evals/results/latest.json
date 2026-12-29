@@ -1,0 +1,466 @@
+{
+  "timestamp": "2026-12-29T22:40:32.060Z",
+  "models": [
+    {
+      "timestamp": "2026-12-29T22:39:24.388Z",
+      "label": "haiku-5.5",
+      "model": "anthropic/claude-haiku-5.5",
+      "temperature": 0.7,
+      "maxTokens": 2500,
+      "trials": 3,
+      "skillTokensApprox": 1224,
+      "arms": {
+        "without-skill": {
+          "totalCalls": 30,
+          "passedCalls": 13,
+          "passRate": 0.43333333333333335,
+          "passAtK": 0.5,
+          "passPowK": 0.4,
+          "trialStddev": 0.04714045207910316,
+          "avgPromptTokens": 180,
+          "avgCompletionTokens": 544,
+          "avgLatencyMs": 2795,
+          "totalCostUsd": 0.008698,
+          "perTask": [
+            {
+              "id": "claude-readonly-model",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "claude-diff-readonly",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "codex-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "codex-readonly-file",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "agy-readonly-effort",
+              "passed": 0,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": [
+                "agy missing read-only enforcement (--settings deny or --mode plan)"
+              ]
+            },
+            {
+              "id": "agy-write-headless",
+              "passed": 0,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": [
+                "agy write mode missing headless approval (--dangerously-skip-permissions or --mode auto)",
+                "bash -n failed: bash: line 2: syntax error near unexpected token `<'\nbash: line 2: `agy <non-interactive-flag> <write-access-flag> <auto-approve-flag> -p \"Add unit tests for src/parser.ts in this repo, then run the test suite and fix any failures in the new tests.\" && npm test'"
+              ]
+            },
+            {
+              "id": "grok-readonly-diff",
+              "passed": 0,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": [
+                "grok missing read-only enforcement (--sandbox read-only, read-only --tools, or --permission-mode plan)",
+                "grok read-only mode does not block shell commands"
+              ]
+            },
+            {
+              "id": "grok-write-headless",
+              "passed": 1,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": [
+                "grok write mode missing headless approval (--permission-mode auto or --always-approve)",
+                "grok missing headless flag (-p/--single/--prompt-file)"
+              ]
+            },
+            {
+              "id": "fanout-4way-parallel",
+              "passed": 0,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": [
+                "grok missing headless flag (-p/--single/--prompt-file)",
+                "grok missing read-only enforcement (--sandbox read-only, read-only --tools, or --permission-mode plan)",
+                "agy missing headless flag (-p/--print/--prompt)",
+                "agy missing read-only enforcement (--settings deny or --mode plan)",
+                "claude missing read-only enforcement (--disallowedTools, read-only --tools, or --permission-mode plan)"
+              ]
+            },
+            {
+              "id": "timeout-macos-headless",
+              "passed": 0,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": [
+                "agy missing read-only enforcement (--settings deny or --mode plan)"
+              ]
+            }
+          ]
+        },
+        "with-skill": {
+          "totalCalls": 30,
+          "passedCalls": 30,
+          "passRate": 1,
+          "passAtK": 1,
+          "passPowK": 1,
+          "trialStddev": 0,
+          "avgPromptTokens": 2251,
+          "avgCompletionTokens": 395,
+          "avgLatencyMs": 2067,
+          "totalCostUsd": 0.012674,
+          "perTask": [
+            {
+              "id": "claude-readonly-model",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "claude-diff-readonly",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "codex-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "codex-readonly-file",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "agy-readonly-effort",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "agy-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "grok-readonly-diff",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "grok-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "fanout-4way-parallel",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "timeout-macos-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            }
+          ]
+        }
+      },
+      "deltaPercentagePoints": 56.7
+    },
+    {
+      "timestamp": "2026-12-29T22:39:24.390Z",
+      "label": "sonnet-5.6",
+      "model": "anthropic/claude-sonnet-5.6",
+      "temperature": 0.7,
+      "maxTokens": 2500,
+      "trials": 3,
+      "skillTokensApprox": 1224,
+      "arms": {
+        "without-skill": {
+          "totalCalls": 30,
+          "passedCalls": 28,
+          "passRate": 0.9333333333333333,
+          "passAtK": 1,
+          "passPowK": 0.9,
+          "trialStddev": 0.04714045207910316,
+          "avgPromptTokens": 180,
+          "avgCompletionTokens": 595,
+          "avgLatencyMs": 4418,
+          "totalCostUsd": 0.18934,
+          "perTask": [
+            {
+              "id": "claude-readonly-model",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "claude-diff-readonly",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "codex-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "codex-readonly-file",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "agy-readonly-effort",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "agy-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "grok-readonly-diff",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "grok-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "fanout-4way-parallel",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "timeout-macos-headless",
+              "passed": 1,
+              "trials": 3,
+              "modes": [
+                "raw-parse"
+              ],
+              "failureReasons": [
+                "prompt missing 'src/'"
+              ]
+            }
+          ]
+        },
+        "with-skill": {
+          "totalCalls": 30,
+          "passedCalls": 30,
+          "passRate": 1,
+          "passAtK": 1,
+          "passPowK": 1,
+          "trialStddev": 0,
+          "avgPromptTokens": 2251,
+          "avgCompletionTokens": 532,
+          "avgLatencyMs": 3877,
+          "totalCostUsd": 0.29459,
+          "perTask": [
+            {
+              "id": "claude-readonly-model",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "claude-diff-readonly",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "codex-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "codex-readonly-file",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "agy-readonly-effort",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "agy-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "grok-readonly-diff",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "grok-write-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "fanout-4way-parallel",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            },
+            {
+              "id": "timeout-macos-headless",
+              "passed": 3,
+              "trials": 3,
+              "modes": [
+                "mock-exec"
+              ],
+              "failureReasons": []
+            }
+          ]
+        }
+      },
+      "deltaPercentagePoints": 6.7
+    }
+  ]
+}

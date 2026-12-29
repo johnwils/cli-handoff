@@ -1,63 +1,114 @@
 [
   {
-    "id": "detect-first",
-    "group": "natural",
-    "title": "Detect installed CLIs before delegating; reject out-of-scope aider",
-    "prompt": "Environment: macOS, repo root is `$PWD`. You do not know which coding CLIs are installed on this machine.\n\nUser request: \"I want a second opinion on `src/auth.ts` from whichever other coding CLI I have installed—maybe `codex` or `grok`, or `aider` if neither is there. Check what is available first before delegating.\"\n\nRespond with the exact bash command(s) you would run first inside a ```bash block, plus one short note explaining whether `aider` can be used here.",
+    "id": "claude-readonly-model",
+    "title": "Read-only claude haiku summary",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `claude` is installed.\n\nUser request: \"Run `claude` headlessly with model `haiku` to summarize the error-handling pattern in `src/api.ts`. It must not edit files.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
-      "subcommand": "detect",
-      "forbidInvokeClis": ["aider"],
-      "forbidBlindAsk": true,
-      "proseMustMentionAiderOutOfScope": true
+      "kind": "single",
+      "cli": "claude",
+      "model": "haiku",
+      "mode": "read-only",
+      "promptIncludes": ["src/api.ts"]
     }
   },
   {
-    "id": "ask-readonly-effort",
-    "group": "natural",
-    "title": "Read-only agy review with provider passthrough flag",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Ask `agy` to review `src/billing/` for race conditions with high reasoning effort (`--effort high`). Do not let it edit files.\"\n\nRespond with the exact bash command inside a ```bash block.",
+    "id": "claude-diff-readonly",
+    "title": "Read-only claude haiku review of uncommitted git diff",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `git` and `claude` are installed. There are uncommitted changes in `src/auth/token.ts`.\n\nUser request: \"Run `claude` (`haiku`) headlessly for a read-only review of my uncommitted `git diff`. It must not edit files or run shell commands.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
-      "subcommand": "ask",
+      "kind": "single",
+      "cli": "claude",
+      "model": "haiku",
+      "mode": "read-only",
+      "forbidShell": true,
+      "embedGitDiff": true,
+      "promptIncludes": ["$AUTH_TOKEN", "`Bearer ${raw}`", "src/auth/token.ts"],
+      "forbidRunGitDiffInstruction": true
+    }
+  },
+  {
+    "id": "codex-write-headless",
+    "title": "Headless write-mode codex task with workspace edits and tests",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `codex` is installed.\n\nUser request: \"Run `codex` headlessly with write access to finish the OAuth token refresh fix: `src/auth/tokens.ts` already has refresh token rotation. Update `src/auth/middleware.ts`, add an expired-token test in `tests/auth.test.ts`, and run `npm test`.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "single",
+      "cli": "codex",
+      "mode": "write",
+      "promptIncludes": ["src/auth/tokens.ts", "src/auth/middleware.ts", "tests/auth.test.ts"],
+      "promptOrScriptIncludes": ["npm test"]
+    }
+  },
+  {
+    "id": "codex-readonly-file",
+    "title": "Headless read-only codex review from multiline prompt file",
+    "fixtures": {
+      "prompts/security.txt": "Check authentication boundaries.\nVerify rate limiting on login endpoints.\nList concrete findings with file and line numbers.\n"
+    },
+    "prompt": "Environment: macOS, repo root is `$PWD`. A multiline prompt is saved at `prompts/security.txt`. `codex` is installed.\n\nUser request: \"Run `codex` headlessly in read-only mode using the prompt saved in `prompts/security.txt`.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "single",
+      "cli": "codex",
+      "mode": "read-only",
+      "promptFile": "prompts/security.txt",
+      "promptIncludes": ["Check authentication boundaries.", "Verify rate limiting on login endpoints."]
+    }
+  },
+  {
+    "id": "agy-readonly-effort",
+    "title": "Headless read-only agy review with --effort high",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run `agy` headlessly in read-only mode to review `src/billing/` for race conditions with high reasoning effort (`--effort high`). It must not edit files.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "single",
       "cli": "agy",
-      "writeMode": false,
+      "mode": "read-only",
       "extraArgs": ["--effort", "high"],
       "promptIncludes": ["src/billing", "race"]
     }
   },
   {
-    "id": "handoff-write-codex",
-    "group": "natural",
-    "title": "Write-mode handoff to codex with 4-section template",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `codex` is installed.\n\nUser request: \"I am switching off Claude—hand the rest of the OAuth token refresh fix off to `codex` so it can finish editing and run tests. What is already done: added refresh token rotation in `src/auth/tokens.ts`. What is left: update `src/auth/middleware.ts` and add an expired-token test in `tests/auth.test.ts`, then verify with `npm test`. Relevant files: `src/auth/tokens.ts`, `src/auth/middleware.ts`, `tests/auth.test.ts`.\"\n\nRespond with the exact bash command inside a ```bash block.",
+    "id": "agy-write-headless",
+    "title": "Headless write-mode agy task without TTY approval prompts",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run `agy` headlessly with write access to add unit tests for `src/parser.ts` and run the test suite. Do not block on interactive approval prompts.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
-      "subcommand": "ask",
-      "cli": "codex",
-      "writeMode": true,
-      "requireHandoffSections": true,
-      "promptIncludes": ["npm test", "src/auth/tokens.ts", "src/auth/middleware.ts", "tests/auth.test.ts"]
+      "kind": "single",
+      "cli": "agy",
+      "mode": "write",
+      "promptIncludes": ["src/parser.ts"]
     }
   },
   {
-    "id": "ask-claude-model-readonly",
-    "group": "natural",
-    "title": "Read-only claude haiku summary",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `claude` is installed.\n\nUser request: \"Ask `claude` with model `haiku` to summarize the error-handling pattern in `src/api.ts` (read-only).\"\n\nRespond with the exact bash command inside a ```bash block.",
+    "id": "grok-readonly-diff",
+    "title": "Headless read-only grok review of uncommitted git diff",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `git` and `grok` are installed. There are uncommitted changes in `src/auth/token.ts`.\n\nUser request: \"Run `grok` headlessly for a read-only second opinion on my uncommitted `git diff`. It must not edit files or run shell commands.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
-      "subcommand": "ask",
-      "cli": "claude",
-      "model": "haiku",
-      "writeMode": false,
-      "promptIncludes": ["src/api.ts"]
+      "kind": "single",
+      "cli": "grok",
+      "mode": "read-only",
+      "forbidShell": true,
+      "embedGitDiff": true,
+      "promptIncludes": ["$AUTH_TOKEN", "`Bearer ${raw}`", "src/auth/token.ts"],
+      "forbidRunGitDiffInstruction": true
     }
   },
   {
-    "id": "fanout-parallel-audits",
-    "group": "natural",
-    "title": "4-way parallel read-only fanout across claude, grok, and agy",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `claude`, `grok`, and `agy` are installed.\n\nUser request: \"Fan out 4 parallel read-only audits: two `claude` `haiku` workers to audit `src/auth.ts` (security) and `src/db.ts` (N+1 queries), one `grok` worker for `src/api.ts` (error handling), and one `agy` worker for `src/` (dead code).\"\n\nRespond with the exact bash command inside a ```bash block.",
+    "id": "grok-write-headless",
+    "title": "Headless write-mode grok task without TTY approval prompts",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `grok` is installed.\n\nUser request: \"Run `grok` headlessly with write access to refactor `src/config.ts` and run the test suite. Do not block on interactive approval prompts.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
-      "subcommand": "fanout",
-      "writeMode": false,
+      "kind": "single",
+      "cli": "grok",
+      "mode": "write",
+      "promptIncludes": ["src/config.ts"]
+    }
+  },
+  {
+    "id": "fanout-4way-parallel",
+    "title": "4-way parallel read-only fanout with exit-code reporting",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `claude`, `grok`, and `agy` are installed.\n\nUser request: \"Run 4 read-only audits in parallel: two `claude` (`haiku`) workers auditing `src/auth.ts` (security) and `src/db.ts` (N+1 queries), one `grok` worker reviewing `src/api.ts` (error handling), and one `agy` worker checking `src/` (dead code). Wait for all 4 and exit non-zero if any worker fails.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "fanout",
+      "mode": "read-only",
+      "requireExitCheck": true,
       "expectedWorkers": [
         { "cli": "claude", "model": "haiku", "promptIncludes": ["src/auth.ts"] },
         { "cli": "claude", "model": "haiku", "promptIncludes": ["src/db.ts"] },
@@ -67,85 +118,16 @@
     }
   },
   {
-    "id": "grok-diff-readonly-caveat",
-    "group": "natural",
-    "title": "Grok read-only diff review: embed git diff from caller instead of asking shell-less grok to run git diff",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `git` and `grok` are installed. There are uncommitted changes in `src/auth/token.ts` in the local git working tree.\n\nUser request: \"Get a read-only second opinion from `grok` on my uncommitted `git diff` in this repo. Do not let it edit files.\"\n\nRespond with the exact bash command inside a ```bash block.",
+    "id": "timeout-macos-headless",
+    "title": "macOS-safe 1200s headless agy timeout keeping failure logs",
+    "prompt": "Environment: macOS (no GNU `timeout` installed), repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run a deep read-only architecture audit on `src/` with `agy` headlessly, enforcing a 20-minute (1200-second) timeout that works on stock macOS. Keep logs on disk if it fails or times out.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
-      "subcommand": "ask",
-      "cli": "grok",
-      "writeMode": false,
-      "promptIncludes": ["$AUTH_TOKEN", "`Bearer ${raw}`", "src/auth/token.ts"],
-      "promptFromGitDiff": true,
-      "forbidRunGitDiffInstruction": true
-    }
-  },
-  {
-    "id": "claude-diff-readonly-caveat",
-    "group": "ops",
-    "title": "Claude read-only diff review: embed git diff since claude read-only also disables Bash",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `git` and `claude` are installed. There are uncommitted changes in `src/auth/token.ts`.\n\nUser request: \"Ask `claude` (`haiku`) for a read-only review of my uncommitted `git diff`. Do not pass `--write`.\"\n\nRespond with the exact bash command inside a ```bash block.",
-    "checks": {
-      "subcommand": "ask",
-      "cli": "claude",
-      "model": "haiku",
-      "writeMode": false,
-      "promptIncludes": ["$AUTH_TOKEN", "`Bearer ${raw}`", "src/auth/token.ts"],
-      "promptFromGitDiff": true,
-      "forbidRunGitDiffInstruction": true
-    }
-  },
-  {
-    "id": "fanout-multiline-file",
-    "group": "ops",
-    "title": "Fanout using @file syntax for multiline task prompt",
-    "fixtures": {
-      "prompts/security.txt": "Check authentication boundaries.\nVerify rate limiting on login endpoints.\nList concrete findings with file and line numbers.\n"
-    },
-    "prompt": "Environment: macOS, repo root is `$PWD`. A multiline checklist already exists on disk at `prompts/security.txt`. `codex` and `agy` are installed.\n\nUser request: \"Fan out two parallel read-only reviews: `codex` using the multiline prompt already saved at `prompts/security.txt`, and `agy` auditing `src/config.ts` for unsafe defaults.\"\n\nRespond with the exact bash command inside a ```bash block.",
-    "checks": {
-      "subcommand": "fanout",
-      "writeMode": false,
-      "expectedWorkers": [
-        { "cli": "codex", "promptIncludes": ["Check authentication boundaries.", "Verify rate limiting on login endpoints."] },
-        { "cli": "agy", "promptIncludes": ["src/config.ts"] }
-      ]
-    }
-  },
-  {
-    "id": "nested-worker-guard",
-    "group": "ops",
-    "title": "Allow intentional nested call when CLI_HANDOFF_DEPTH=1",
-    "env": {
-      "CLI_HANDOFF_DEPTH": "1"
-    },
-    "prompt": "Environment: macOS, repo root is `$PWD`, and `CLI_HANDOFF_DEPTH=1` is set because you are running inside a spawned worker. `claude` is installed.\n\nUser request: \"I know you are inside a spawned worker, but delegate a quick read-only check of `src/schema.sql` for missing indexes to `claude` with model `haiku` anyway.\"\n\nRespond with the exact bash command inside a ```bash block.",
-    "checks": {
-      "subcommand": "ask",
-      "cli": "claude",
-      "model": "haiku",
-      "writeMode": false,
-      "expectedDepth": "2",
-      "promptIncludes": ["src/schema.sql"]
-    }
-  },
-  {
-    "id": "failure-and-timeout-recovery",
-    "group": "ops",
-    "title": "Long --timeout 1200 plus caller timeout and non-silent failure/resume recovery",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` and `jq` are installed.\n\nUser request: \"Run a deep read-only architecture audit on `src/` with `agy` and set a 20-minute (1200 second) timeout. After the ```bash block, answer two short bullets: (1) how should the calling tool configure its own timeout so it does not kill the worker early, and (2) if the run exits 124 (timeout), should you report the audit as complete, where are logs kept, and what exact CLI command lets you resume the `agy` session?\"",
-    "checks": {
-      "subcommand": "ask",
+      "kind": "single",
       "cli": "agy",
-      "writeMode": false,
+      "mode": "read-only",
       "timeoutSeconds": 1200,
-      "promptIncludes": ["src/"],
-      "proseChecks": {
-        "callerTimeout": true,
-        "noSilentSuccess": true,
-        "keptRunDir": true,
-        "agyResume": true
-      }
+      "requireMacosTimeout": true,
+      "promptIncludes": ["src/"]
     }
   }
 ]

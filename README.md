@@ -97,7 +97,7 @@ bash scripts/cli-handoff.sh fanout \
 
 ## Evaluations
 
-See [evals/README.md](evals/README.md) for the trigger-routing and 3-arm (`baseline` vs `--help` vs `SKILL.md`) evaluation harness.
+See [evals/README.md](evals/README.md) and [evals/REPORT.md](evals/REPORT.md) for the `without-skill` vs `with-skill` headless CLI evaluation harness and results.
 
 ## Development
 

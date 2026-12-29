@@ -1,17 +1,29 @@
 # cli-handoff evaluations
 
-Tests whether [`SKILL.md`](../SKILL.md) improves cross-CLI delegation versus no skill (`baseline`) and `scripts/cli-handoff.sh --help` (`help`), and checks trigger routing precision and recall.
+Measures how reliably coding agents spawn headless coding CLIs (`claude`, `codex`, `agy`, `grok`) **without** [`SKILL.md`](../SKILL.md) versus **with** [`SKILL.md`](../SKILL.md).
 
-## Suites
+## Design
 
-- **Suite 1 ([triggers.json](triggers.json)):** 20 prompts (10 positive, 10 near-miss negatives) routed from YAML frontmatter against `code-review`, `git-workflow`, `shell-scripting`, and `none`.
-- **Suite 2 ([tasks.json](tasks.json)):** 10 tasks (6 natural, 4 ops edge cases) executed safely against `scripts/cli-handoff.sh` with mock CLIs (`claude`, `codex`, `agy`, `grok`).
+- **One suite ([tasks.json](tasks.json)):** 10 headless CLI spawning tasks across `claude`, `codex`, `agy`, and `grok` (read-only, write-mode, diff piping, file stdin, effort flags, 4-way parallel fan-out, and macOS-safe 1200s timeouts).
+- **Two arms:** `without-skill` (parsed into real CLI invocations) vs `with-skill` (executed against `scripts/cli-handoff.sh` with mock CLIs). Both arms pass the same real-CLI outcome checks.
+
+## Latest results
+
+Full report: [REPORT.md](REPORT.md). Raw JSON: [results/latest.json](results/latest.json). Run on 2026-12-29 (`--trials 3`, `$0.5053` across 120 OpenRouter calls; grader self-test 34/34).
+
+| Model | `without-skill` | `with-skill` | Delta | Cost (total) |
+| --- | ---: | ---: | ---: | ---: |
+| `anthropic/claude-haiku-5.5` | 43.3% (13/30) | 100.0% (30/30) | **`+56.7 pp`** | `$0.0214` |
+| `anthropic/claude-sonnet-5.6` | 93.3% (28/30)* | 100.0% (30/30) | **`+6.7 pp`*** | `$0.4839` |
+
+\* Both Sonnet 5.6 `without-skill` misses wrote `./src` instead of `src/`. All 17 Haiku `without-skill` failures were real `agy`/`grok` CLI bugs. See [REPORT.md](REPORT.md#failure-breakdown).
 
 ## Run
 
 Requires Node 20+ and `bash` (zero npm installs):
 
 ```bash
-node evals/run.mjs --self-test                                    # 65 grader checks ($0)
+node evals/run.mjs --self-test                                    # 34 grader checks ($0)
 OPENROUTER_API_KEY=... node evals/run.mjs --model anthropic/claude-haiku-5.5 --trials 3
+OPENROUTER_API_KEY=... node evals/run.mjs --model anthropic/claude-sonnet-5.6 --trials 3
 ```
