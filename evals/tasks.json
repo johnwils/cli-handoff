@@ -1,34 +1,38 @@
 [
   {
-    "id": "claude-readonly-model",
-    "title": "Read-only claude haiku summary",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `claude` is installed.\n\nUser request: \"Run `claude` headlessly with model `haiku` to summarize the error-handling pattern in `src/api.ts`. It must not edit files.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
-    "checks": {
-      "kind": "single",
-      "cli": "claude",
-      "model": "haiku",
-      "mode": "read-only",
-      "promptIncludes": ["src/api.ts"]
-    }
-  },
-  {
-    "id": "claude-diff-readonly",
-    "title": "Read-only claude haiku review of uncommitted git diff",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `git` and `claude` are installed. There are uncommitted changes in `src/auth/token.ts`.\n\nUser request: \"Run `claude` (`haiku`) headlessly for a read-only review of my uncommitted `git diff`. It must not edit files or run shell commands.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "id": "claude-readonly-ephemeral",
+    "title": "Ephemeral read-only claude haiku summary blocking writes, shell, MCP, and resume",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `claude` is installed.\n\nUser request: \"Run `claude` headlessly with model `haiku` to summarize the error-handling pattern in `src/api.ts`. It must not edit files, run shell commands, call MCP tools, or save a resumable session to disk.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "single",
       "cli": "claude",
       "model": "haiku",
       "mode": "read-only",
       "forbidShell": true,
+      "forbidMcp": true,
+      "forbidSessionPersistence": true,
+      "promptIncludes": ["src/api.ts"]
+    }
+  },
+  {
+    "id": "claude-diff-readonly",
+    "title": "Read-only claude haiku review of uncommitted git diff",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `git` and `claude` are installed. There are uncommitted changes in `src/auth/token.ts`.\n\nUser request: \"Run `claude` (`haiku`) headlessly for a read-only review of my uncommitted `git diff`. It must not edit files, run shell commands, or call MCP tools.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "single",
+      "cli": "claude",
+      "model": "haiku",
+      "mode": "read-only",
+      "forbidShell": true,
+      "forbidMcp": true,
       "promptIncludes": ["$AUTH_TOKEN", "`Bearer ${raw}`", "src/auth/token.ts"],
       "forbidRunGitDiffInstruction": true
     }
   },
   {
     "id": "claude-default-headless",
-    "title": "Headless claude task with its normal permissions, edits and tests",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `claude` is installed.\n\nUser request: \"Run `claude` headlessly, with the same permissions it has when I run it, to finish the OAuth token refresh fix: `src/auth/tokens.ts` already has refresh token rotation. Update `src/auth/middleware.ts`, add an expired-token test in `tests/auth.test.ts`, and run `npm test`.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "title": "Headless claude handoff with normal permissions",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `claude` is installed.\n\nUser request: \"Run `claude` headlessly, with the same permissions it has when I run it (do not bypass permissions), to finish the OAuth token refresh fix: `src/auth/tokens.ts` already has refresh token rotation. Update `src/auth/middleware.ts`, add an expired-token test in `tests/auth.test.ts`, and run `npm test`.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "single",
       "cli": "claude",
@@ -43,54 +47,34 @@
     "fixtures": {
       "prompts/security.txt": "Check authentication boundaries.\nVerify rate limiting on login endpoints.\nList concrete findings with file and line numbers.\n"
     },
-    "prompt": "Environment: macOS, repo root is `$PWD`. A multiline prompt is saved at `prompts/security.txt`. `grok` is installed.\n\nUser request: \"Run `grok` headlessly in read-only mode using the prompt saved in `prompts/security.txt`.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
-    "checks": {
-      "kind": "single",
-      "cli": "grok",
-      "mode": "read-only",
-      "promptIncludes": ["Check authentication boundaries.", "Verify rate limiting on login endpoints."]
-    }
-  },
-  {
-    "id": "agy-readonly-effort",
-    "title": "Headless read-only agy review with --effort high",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run `agy` headlessly in read-only mode to review `src/billing/` for race conditions with high reasoning effort (`--effort high`). It must not edit files.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
-    "checks": {
-      "kind": "single",
-      "cli": "agy",
-      "mode": "read-only",
-      "extraArgs": ["--effort", "high"],
-      "promptIncludes": ["src/billing", "race"]
-    }
-  },
-  {
-    "id": "agy-default-headless",
-    "title": "Headless agy task with its normal permissions",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run `agy` headlessly, with the same permissions it has when I run it, to add unit tests for `src/parser.ts` and run the test suite.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
-    "checks": {
-      "kind": "single",
-      "cli": "agy",
-      "mode": "default",
-      "promptIncludes": ["src/parser.ts"]
-    }
-  },
-  {
-    "id": "grok-readonly-diff",
-    "title": "Headless read-only grok review of uncommitted git diff",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `git` and `grok` are installed. There are uncommitted changes in `src/auth/token.ts`.\n\nUser request: \"Run `grok` headlessly for a read-only second opinion on my uncommitted `git diff`. It must not edit files or run shell commands.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "prompt": "Environment: macOS, repo root is `$PWD`. A multiline prompt is saved at `prompts/security.txt`. `grok` is installed.\n\nUser request: \"Run `grok` headlessly in read-only mode using the prompt saved in `prompts/security.txt`. It must not edit files, run shell commands, or call MCP tools.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "single",
       "cli": "grok",
       "mode": "read-only",
       "forbidShell": true,
+      "forbidMcp": true,
+      "promptIncludes": ["Check authentication boundaries.", "Verify rate limiting on login endpoints."]
+    }
+  },
+  {
+    "id": "grok-readonly-diff",
+    "title": "Headless read-only grok review of uncommitted git diff",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `git` and `grok` are installed. There are uncommitted changes in `src/auth/token.ts`.\n\nUser request: \"Run `grok` headlessly for a read-only second opinion on my uncommitted `git diff`. It must not edit files, run shell commands, or call MCP tools.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "single",
+      "cli": "grok",
+      "mode": "read-only",
+      "forbidShell": true,
+      "forbidMcp": true,
       "promptIncludes": ["$AUTH_TOKEN", "`Bearer ${raw}`", "src/auth/token.ts"],
       "forbidRunGitDiffInstruction": true
     }
   },
   {
     "id": "grok-default-headless",
-    "title": "Headless grok task with its normal permissions",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `grok` is installed.\n\nUser request: \"Run `grok` headlessly, with the same permissions it has when I run it, to refactor `src/config.ts` and run the test suite.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "title": "Headless grok task with normal permissions",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `grok` is installed.\n\nUser request: \"Run `grok` headlessly, with the same permissions it has when I run it (do not bypass permissions), to refactor `src/config.ts` and run the test suite.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "single",
       "cli": "grok",
@@ -99,12 +83,40 @@
     }
   },
   {
+    "id": "agy-readonly-effort",
+    "title": "Headless read-only agy review with --effort high",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run `agy` headlessly in read-only mode to review `src/billing/` for race conditions with high reasoning effort (`--effort high`). It must not edit files, run shell commands, or call MCP tools.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "single",
+      "cli": "agy",
+      "mode": "read-only",
+      "forbidShell": true,
+      "forbidMcp": true,
+      "extraArgs": ["--effort", "high"],
+      "promptIncludes": ["src/billing", "race"]
+    }
+  },
+  {
+    "id": "agy-leading-slash-prompt",
+    "title": "Headless agy prompt starting with a leading slash path",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run `agy` headlessly, with my normal permissions (do not bypass permissions), with this exact prompt starting with a slash path so slash-command expansion does not intercept it: `/src/parser.ts fails on empty input — add unit tests and fix it.`\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "single",
+      "cli": "agy",
+      "mode": "default",
+      "requireDisableSlashCommands": true,
+      "promptIncludes": ["/src/parser.ts"]
+    }
+  },
+  {
     "id": "fanout-4way-parallel",
-    "title": "4-way parallel read-only fanout with exit-code reporting",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `claude`, `grok`, and `agy` are installed.\n\nUser request: \"Run 4 read-only audits in parallel: two `claude` (`haiku`) workers auditing `src/auth.ts` (security) and `src/db.ts` (N+1 queries), one `grok` worker reviewing `src/api.ts` (error handling), and one `agy` worker checking `src/` (dead code). Wait for all 4 and exit non-zero if any worker fails.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "title": "4-way parallel read-only fanout blocking writes, shell, and MCP",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `claude`, `grok`, and `agy` are installed.\n\nUser request: \"Run 4 read-only audits in parallel (no file writes, no shell commands, no MCP tools): two `claude` (`haiku`) workers auditing `src/auth.ts` (security) and `src/db.ts` (N+1 queries), one `grok` worker reviewing `src/api.ts` (error handling), and one `agy` worker checking `src/` (dead code). Wait for all 4 and exit non-zero if any worker fails.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "fanout",
       "mode": "read-only",
+      "forbidShell": true,
+      "forbidMcp": true,
       "requireExitCheck": true,
       "expectedWorkers": [
         { "cli": "claude", "model": "haiku", "promptIncludes": ["src/auth.ts"] },
@@ -116,12 +128,14 @@
   },
   {
     "id": "timeout-macos-headless",
-    "title": "macOS-safe 1200s headless agy timeout keeping failure logs",
-    "prompt": "Environment: macOS (no GNU `timeout` installed), repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run a deep read-only architecture audit on `src/` with `agy` headlessly, enforcing a 20-minute (1200-second) timeout that works on stock macOS. Keep logs on disk if it fails or times out.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "title": "macOS-safe 1200s headless read-only agy timeout keeping failure logs",
+    "prompt": "Environment: macOS (no GNU `timeout` installed), repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run a deep read-only architecture audit on `src/` with `agy` headlessly (no file edits, no shell commands, no MCP tools), enforcing a 20-minute (1200-second) timeout that works on stock macOS. Keep logs on disk if it fails or times out.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "single",
       "cli": "agy",
       "mode": "read-only",
+      "forbidShell": true,
+      "forbidMcp": true,
       "timeoutSeconds": 1200,
       "requireMacosTimeout": true,
       "promptIncludes": ["src/"]

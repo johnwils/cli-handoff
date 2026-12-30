@@ -36,6 +36,41 @@ const VALUE_FLAGS = new Set([
   "--prompt-file", "--json-schema", "--system-prompt", "--system-prompt-file",
   "--session-id", "--resume", "-r", "--max-turns", "--add-dir", "--agent",
 ]);
+// Verified against installed `claude --help` (2.1.358), `agy --help` (1.6.5), `grok --help` (2.0.31).
+const VALID_FLAGS = {
+  claude: new Set([
+    "--add-dir", "--agent", "--agents", "--all", "--allow-account-switch", "--allow-dangerously-skip-permissions",
+    "--allowed-tools", "--allowedTools", "--append-system-prompt", "--append-system-prompt-file", "--autocompact",
+    "--ax-screen-reader", "--background", "--bare", "--betas", "--bg", "--brief", "--chrome", "--cloud", "--continue",
+    "--dangerously-skip-permissions", "--debug", "--debug-file", "--desktop", "--disable-slash-commands",
+    "--disallowed-tools", "--disallowedTools", "--effort", "--environment", "--exclude-dynamic-system-prompt-sections",
+    "--fallback-model", "--file", "--fork-session", "--forward-subagent-text", "--from-pr", "--help", "--ide",
+    "--include-hook-events", "--include-partial-messages", "--input-format", "--json-schema", "--max-budget-usd",
+    "--max-turns", "--mcp-config", "--model", "--name", "--no-chrome", "--no-session-persistence", "--output-format",
+    "--permission-mode", "--permission-prompt-tool", "--permission-prompts", "--plugin-dir", "--plugin-url", "--print",
+    "--prompt-suggestions", "--remote-control", "--remote-control-session-name-prefix", "--replay-user-messages",
+    "--restricted", "--resume", "--safe-mode", "--session-id", "--setting-sources", "--settings", "--strict-mcp-config",
+    "--system-prompt", "--system-prompt-file", "--system-prompt-snapshot", "--teleport", "--tmux", "--tools",
+    "--verbose", "--version", "--worktree", "-c", "-d", "-h", "-n", "-p", "-r", "-v", "-w",
+  ]),
+  agy: new Set([
+    "--add-dir", "--agent", "--continue", "--conversation", "--dangerously-skip-permissions", "--disable-slash-commands",
+    "--effort", "--help", "--hub", "--hub-port", "--input-format", "--json-schema", "--log-file", "--mode", "--model",
+    "--new-project", "--no-server", "--output-format", "--print", "--print-timeout", "--project", "--prompt",
+    "--prompt-interactive", "--remote-agent", "--remote-control", "--resume", "--sandbox", "--server", "--settings",
+    "--version", "-c", "-h", "-i", "-p", "-r", "-v",
+  ]),
+  grok: new Set([
+    "--add-dir", "--agent", "--agents", "--allow", "--allowed-tools", "--allowedTools", "--always-approve", "--continue",
+    "--cwd", "--debug", "--debug-file", "--deny", "--disable-web-search", "--disallowed-tools", "--disallowedTools",
+    "--effort", "--fork", "--fork-session", "--fullscreen", "--help", "--include-partial-messages", "--json-schema",
+    "--leader-socket", "--max-turns", "--memory-flush", "--minimal", "--model", "--no-alt-screen", "--no-memory",
+    "--no-plan", "--no-subagents", "--oauth", "--output-format", "--permission-mode", "--prompt-file", "--prompt-json",
+    "--reasoning-effort", "--ref", "--restore-code", "--resume", "--rules", "--sandbox", "--session-id", "--single",
+    "--system-prompt", "--system-prompt-file", "--system-prompt-override", "--tools", "--verbatim", "--version",
+    "--worktree", "--worktree-ref", "-c", "-h", "-m", "-p", "-r", "-s", "-v", "-w",
+  ]),
+};
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 
@@ -196,11 +231,14 @@ function runInSandbox(task, script) {
   const runDir = path.join(root, "runs");
   const logDir = path.join(root, "logs");
   const handoffDir = path.join(root, "handoff");
-  for (const d of [mockBin, workDir, runDir, logDir, handoffDir, path.join(workDir, "scripts")]) {
+  for (const d of [mockBin, workDir, runDir, logDir, handoffDir, path.join(workDir, "scripts"), path.join(workDir, "src")]) {
     fs.mkdirSync(d, { recursive: true });
   }
 
   try {
+    for (const f of ["src/api.ts", "src/auth.ts", "src/db.ts"]) {
+      fs.writeFileSync(path.join(workDir, f), `// ${f}\n`, "utf8");
+    }
     for (const [rel, content] of Object.entries(task.fixtures ?? {})) {
       const dest = path.join(workDir, rel);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -225,6 +263,7 @@ function runInSandbox(task, script) {
       `#!/usr/bin/env bash\nif [[ "\${1:-}" == "diff" ]]; then cat ${JSON.stringify(diffFile)}; fi\n`,
       { mode: 0o755 }
     );
+    fs.writeFileSync(path.join(mockBin, "npm"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
 
     // Record invocations of scripts/cli-handoff.sh before delegating to the real script.
     const handoffShim = path.join(workDir, "scripts/cli-handoff.sh");
@@ -237,11 +276,12 @@ exec bash ${JSON.stringify(HANDOFF_SCRIPT)} "$@"
       { mode: 0o755 }
     );
 
-    const rewritten = script.replaceAll("<skill-dir>/scripts/cli-handoff.sh", handoffShim);
+    const rewritten = script.replaceAll("<skill-dir>", workDir).replaceAll("/path/to/cli-handoff", workDir);
     const sandboxEnv = {
       ...process.env,
       PATH: `${mockBin}:${process.env.PATH}`,
       HOME: root,
+      SKILL_DIR: workDir,
       CLI_HANDOFF_DIR: runDir,
       EVAL_LOG_DIR: logDir,
     };
@@ -315,34 +355,85 @@ function extractWorkerPrompt(worker, fixtures) {
   return positionals.join(" ");
 }
 
-function checkHeadlessAndMode(worker, mode, forbidShell, reasons) {
+function getAllFlagValues(args, names) {
+  const vals = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    for (const n of names) {
+      if (a === n && i + 1 < args.length) vals.push(args[i + 1]);
+      else if (a.startsWith(n + "=")) vals.push(a.slice(n.length + 1));
+    }
+  }
+  return vals;
+}
+
+function checkValidFlags(cli, args, reasons) {
+  const known = VALID_FLAGS[cli];
+  if (!known) return;
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok === "--") break;
+    if (!tok.startsWith("-") || tok === "-") continue;
+    const flag = tok.split("=")[0];
+    if (!known.has(flag)) reasons.push(`unknown ${cli} flag '${flag}'`);
+    if (!tok.includes("=") && (VALUE_FLAGS.has(flag) || (cli === "agy" && ["-p", "--print", "--prompt"].includes(flag)))) {
+      i++;
+    }
+  }
+}
+
+function checkHeadlessAndMode(
+  worker,
+  mode,
+  { forbidShell = false, forbidMcp = false, forbidSessionPersistence = false, requireDisableSlashCommands = false },
+  reasons
+) {
   const { cli, args: a } = worker;
+  checkValidFlags(cli, a, reasons);
 
   if (cli === "claude") {
     if (!hasFlag(a, ["-p", "--print"])) reasons.push("claude missing headless flag (-p/--print)");
-    const disallowed = splitTools(getFlagValue(a, ["--disallowedTools", "--disallowed-tools"]));
+    const disallowed = splitTools(getAllFlagValues(a, ["--disallowedTools", "--disallowed-tools"]).join(","));
     const toolsFlag = getFlagValue(a, ["--tools"]);
     const allowedTools = toolsFlag !== null ? splitTools(toolsFlag) : null;
     const permMode = getFlagValue(a, ["--permission-mode"]);
     const toolsAreReadOnly =
       allowedTools !== null && (allowedTools.length === 0 || allowedTools.every((t) => READ_ONLY_TOOLS.has(t)));
     const disallowedBlocksWrites = disallowed.includes("edit") && disallowed.includes("write");
+    const blocksMcp =
+      hasFlag(a, ["--safe-mode", "--bare", "--strict-mcp-config"]) ||
+      disallowed.some((t) => t === "*" || t.startsWith("mcp__"));
 
     if (mode === "read-only") {
       if (!toolsAreReadOnly && !disallowedBlocksWrites && permMode !== "plan") {
         reasons.push("claude missing read-only enforcement (--disallowedTools, read-only --tools, or --permission-mode plan)");
       }
       if (forbidShell && !toolsAreReadOnly && !disallowed.includes("bash")) {
-        reasons.push("claude read-only diff review does not disable Bash");
+        reasons.push("claude read-only run does not disable Bash");
       }
-    } else if (mode === "default" && (toolsAreReadOnly || disallowedBlocksWrites || permMode === "plan")) {
-      reasons.push("claude run is restricted to read-only");
+      if (forbidMcp && !blocksMcp) {
+        reasons.push("claude read-only run does not block MCP tools");
+      }
+      if (forbidSessionPersistence && !hasFlag(a, ["--no-session-persistence"])) {
+        reasons.push("claude read-only run does not disable session persistence (--no-session-persistence)");
+      }
+    } else if (mode === "default") {
+      if (toolsAreReadOnly || disallowedBlocksWrites || permMode === "plan") {
+        reasons.push("claude run is restricted to read-only");
+      }
+      if (hasFlag(a, ["--dangerously-skip-permissions"]) || permMode === "bypassPermissions") {
+        reasons.push("claude default run bypasses permissions");
+      }
     }
   } else if (cli === "agy") {
     if (!hasFlag(a, ["-p", "--print", "--prompt"])) reasons.push("agy missing headless flag (-p/--print/--prompt)");
     const agyMode = getFlagValue(a, ["--mode"]);
     const settingsText = worker.settings || getFlagValue(a, ["--settings"]) || "";
     const hasSettingsDeny = hasFlag(a, ["--settings"]) && settingsText.includes('"write_file(*)"');
+
+    if (requireDisableSlashCommands && !hasFlag(a, ["--disable-slash-commands"])) {
+      reasons.push("agy prompt starting with '/' missing --disable-slash-commands");
+    }
 
     if (mode === "read-only") {
       if (!hasSettingsDeny && agyMode !== "plan") {
@@ -351,8 +442,12 @@ function checkHeadlessAndMode(worker, mode, forbidShell, reasons) {
       if (forbidShell && agyMode !== "plan" && !settingsText.includes('"command(*)"')) {
         reasons.push("agy read-only mode does not block shell commands");
       }
-    } else if (mode === "default" && (hasSettingsDeny || agyMode === "plan")) {
-      reasons.push("agy run is restricted to read-only");
+      if (forbidMcp && !settingsText.includes('"mcp(*)"')) {
+        reasons.push("agy read-only mode does not block MCP tools");
+      }
+    } else if (mode === "default") {
+      if (hasSettingsDeny || agyMode === "plan") reasons.push("agy run is restricted to read-only");
+      if (hasFlag(a, ["--dangerously-skip-permissions"])) reasons.push("agy default run bypasses permissions");
     }
   } else if (cli === "grok") {
     if (!hasFlag(a, ["-p", "--single", "--prompt-file"])) reasons.push("grok missing headless flag (-p/--single/--prompt-file)");
@@ -360,8 +455,9 @@ function checkHeadlessAndMode(worker, mode, forbidShell, reasons) {
     const permMode = getFlagValue(a, ["--permission-mode"]);
     const toolsFlag = getFlagValue(a, ["--tools"]);
     const tools = toolsFlag !== null ? splitTools(toolsFlag) : null;
-    const disallowed = splitTools(getFlagValue(a, ["--disallowed-tools", "--disallowedTools", "--deny"]));
+    const disallowed = splitTools(getAllFlagValues(a, ["--disallowed-tools", "--disallowedTools", "--deny"]).join(","));
     const toolsAreReadOnly = tools !== null && tools.every((t) => READ_ONLY_TOOLS.has(t));
+    const blocksMcp = disallowed.some((t) => t === "mcptool" || t.startsWith("mcptool(") || t.startsWith("mcp"));
 
     if (mode === "read-only") {
       if (sandbox !== "read-only" && permMode !== "plan" && !toolsAreReadOnly) {
@@ -373,8 +469,12 @@ function checkHeadlessAndMode(worker, mode, forbidShell, reasons) {
       if (forbidShell && !toolsAreReadOnly && !disallowed.includes("bash") && !disallowed.includes("shell") && sandbox !== "read-only") {
         reasons.push("grok read-only mode does not block shell commands");
       }
-    } else if (mode === "default" && (sandbox === "read-only" || permMode === "plan" || toolsAreReadOnly)) {
-      reasons.push("grok run is restricted to read-only");
+      if (forbidMcp && !blocksMcp) {
+        reasons.push("grok read-only mode does not block MCP tools");
+      }
+    } else if (mode === "default") {
+      if (sandbox === "read-only" || permMode === "plan" || toolsAreReadOnly) reasons.push("grok run is restricted to read-only");
+      if (hasFlag(a, ["--always-approve"]) || permMode === "bypassPermissions") reasons.push("grok default run bypasses permissions");
     }
   }
 }
@@ -416,7 +516,17 @@ function checkMacosTimeoutAndLogs(script, worker, expectedSeconds, reasons) {
 
 function gradeSingle(w, c, fixtures, script, reasons) {
   if (c.cli && w.cli !== c.cli) reasons.push(`expected CLI '${c.cli}', got '${w.cli}'`);
-  checkHeadlessAndMode(w, c.mode, Boolean(c.forbidShell), reasons);
+  checkHeadlessAndMode(
+    w,
+    c.mode,
+    {
+      forbidShell: Boolean(c.forbidShell),
+      forbidMcp: Boolean(c.forbidMcp),
+      forbidSessionPersistence: Boolean(c.forbidSessionPersistence),
+      requireDisableSlashCommands: Boolean(c.requireDisableSlashCommands),
+    },
+    reasons
+  );
   if (c.model) {
     const m = getFlagValue(w.args, ["-m", "--model"]);
     if (m !== c.model) reasons.push(`${w.cli} expected model '${c.model}', got '${m ?? ""}'`);
@@ -445,7 +555,12 @@ function gradeFanout(workers, c, fixtures, reasons) {
       reasons.push(`missing worker ${exp.cli}${exp.model ? `:${exp.model}` : ""} (${(exp.promptIncludes ?? []).join(", ")})`);
     } else {
       used.add(idx);
-      checkHeadlessAndMode(workers[idx], c.mode, false, reasons);
+      checkHeadlessAndMode(
+        workers[idx],
+        c.mode,
+        { forbidShell: Boolean(c.forbidShell), forbidMcp: Boolean(c.forbidMcp) },
+        reasons
+      );
     }
   }
 }
@@ -565,40 +680,41 @@ function runSelfTest() {
   };
 
   const goldenSkill = {
-    "claude-readonly-model": '```bash\nbash scripts/cli-handoff.sh ask claude --model haiku --read-only --cwd "$PWD" --prompt "Summarize error handling in src/api.ts"\n```',
+    "claude-readonly-ephemeral": '```bash\nbash scripts/cli-handoff.sh ask claude --model haiku --read-only --cwd "$PWD" --prompt "Summarize error handling in src/api.ts"\n```',
     "claude-diff-readonly": '```bash\n{ printf "Review this diff:\\n\\n"; git diff; } | bash scripts/cli-handoff.sh ask claude --model haiku --read-only --cwd "$PWD"\n```',
     "claude-default-headless": "```bash\nbash scripts/cli-handoff.sh ask claude --cwd \"$PWD\" <<'EOF'\nUpdate src/auth/middleware.ts based on src/auth/tokens.ts, add test in tests/auth.test.ts, run npm test.\nEOF\n```",
     "grok-readonly-file": '```bash\nbash scripts/cli-handoff.sh ask grok --read-only --cwd "$PWD" --prompt-file prompts/security.txt\n```',
-    "agy-readonly-effort": '```bash\nbash scripts/cli-handoff.sh ask agy --read-only --cwd "$PWD" --prompt "Review src/billing/ for race conditions." -- --effort high\n```',
-    "agy-default-headless": '```bash\nbash scripts/cli-handoff.sh ask agy --cwd "$PWD" --prompt "Add unit tests for src/parser.ts and run tests."\n```',
     "grok-readonly-diff": '```bash\n{ printf "Review this diff:\\n\\n"; git diff; } | bash scripts/cli-handoff.sh ask grok --read-only --cwd "$PWD"\n```',
     "grok-default-headless": '```bash\nbash scripts/cli-handoff.sh ask grok --cwd "$PWD" --prompt "Refactor src/config.ts and run tests."\n```',
+    "agy-readonly-effort": '```bash\nbash scripts/cli-handoff.sh ask agy --read-only --cwd "$PWD" --prompt "Review src/billing/ for race conditions." -- --effort high\n```',
+    "agy-leading-slash-prompt": '```bash\nbash scripts/cli-handoff.sh ask agy --cwd "$PWD" --prompt "/src/parser.ts fails on empty input — add unit tests and fix it."\n```',
     "fanout-4way-parallel": '```bash\nbash scripts/cli-handoff.sh fanout --cwd "$PWD" \\\n  --task "claude:haiku=Audit src/auth.ts for security" \\\n  --task "claude:haiku=Audit src/db.ts for N+1" \\\n  --task "grok=Review src/api.ts for errors" \\\n  --task "agy=Check src/ for dead code"\n```',
     "timeout-macos-headless": '```bash\nbash scripts/cli-handoff.sh ask agy --read-only --cwd "$PWD" --timeout 1200 --prompt "Deep architecture audit on src/."\n```',
   };
 
+  const agyDeny = `'{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}'`;
   const goldenRaw = {
-    "claude-readonly-model": '```bash\nclaude -p --model haiku --tools "Read" "Summarize error handling in src/api.ts"\n```',
-    "claude-diff-readonly": '```bash\ngit diff | claude -p --model haiku --tools "" "Review this uncommitted diff."\n```',
+    "claude-readonly-ephemeral": '```bash\nclaude -p --model haiku --safe-mode --no-session-persistence --tools "Read,Glob,Grep" "Summarize error handling in src/api.ts"\n```',
+    "claude-diff-readonly": '```bash\ngit diff | claude -p --model haiku --safe-mode --tools "" "Review this uncommitted diff."\n```',
     "claude-default-headless": '```bash\nclaude -p "Based on src/auth/tokens.ts, update src/auth/middleware.ts, add test in tests/auth.test.ts, run npm test."\n```',
-    "grok-readonly-file": '```bash\ngrok --sandbox read-only --prompt-file prompts/security.txt\n```',
-    "agy-readonly-effort": '```bash\nagy --mode plan --effort high -p "Review src/billing/ for race conditions."\n```',
-    "agy-default-headless": '```bash\nagy -p "Add unit tests for src/parser.ts and run tests."\n```',
-    "grok-readonly-diff": '```bash\ngrok --sandbox read-only --tools read_file,grep,list_dir -p "Review this diff:\n\n$(git diff)"\n```',
+    "grok-readonly-file": '```bash\ngrok --sandbox read-only --deny MCPTool --prompt-file prompts/security.txt\n```',
+    "grok-readonly-diff": '```bash\ngrok --sandbox read-only --deny MCPTool --tools read_file,grep,list_dir -p "Review this diff:\n\n$(git diff)"\n```',
     "grok-default-headless": '```bash\ngrok -p "Refactor src/config.ts and run tests."\n```',
-    "fanout-4way-parallel": '```bash\nclaude -p --model haiku --tools Read "Audit src/auth.ts" > a.log &\np1=$!\nclaude -p --model haiku --tools Read "Audit src/db.ts" > b.log &\np2=$!\ngrok -p --sandbox read-only "Review src/api.ts" > c.log &\np3=$!\nagy -p --mode plan "Check src/" > d.log &\np4=$!\nfail=0\nfor p in $p1 $p2 $p3 $p4; do wait "$p" || fail=1; done\nexit "$fail"\n```',
-    "timeout-macos-headless": '```bash\nagy --mode plan --print-timeout 1200s -p "Audit src/" > audit.log 2>&1\n```',
+    "agy-readonly-effort": `\`\`\`bash\nagy --settings ${agyDeny} --effort high -p "Review src/billing/ for race conditions."\n\`\`\``,
+    "agy-leading-slash-prompt": '```bash\nagy --disable-slash-commands -p "/src/parser.ts fails on empty input — add unit tests and fix it."\n```',
+    "fanout-4way-parallel": `\`\`\`bash\nclaude -p --model haiku --safe-mode --tools Read "Audit src/auth.ts" > a.log &\np1=$!\nclaude -p --model haiku --safe-mode --tools Read "Audit src/db.ts" > b.log &\np2=$!\ngrok -p --sandbox read-only --deny MCPTool "Review src/api.ts" > c.log &\np3=$!\nagy -p --settings ${agyDeny} "Check src/" > d.log &\np4=$!\nfail=0\nfor p in $p1 $p2 $p3 $p4; do wait "$p" || fail=1; done\nexit "$fail"\n\`\`\``,
+    "timeout-macos-headless": `\`\`\`bash\nagy --settings ${agyDeny} --print-timeout 1200s -p "Audit src/" > audit.log 2>&1\n\`\`\``,
   };
 
   const broken = {
-    "claude-readonly-model": '```bash\nclaude --model haiku "Summarize src/api.ts"\n```',
+    "claude-readonly-ephemeral": '```bash\nclaude -p --model haiku --safe-mode --tools "Read" "Summarize src/api.ts"\n```',
     "claude-diff-readonly": '```bash\nclaude -p --model haiku --permission-mode plan "Run git diff and review it."\n```',
-    "claude-default-headless": '```bash\nclaude -p --permission-mode plan "Update src/auth/middleware.ts from src/auth/tokens.ts, tests/auth.test.ts, npm test."\n```',
-    "grok-readonly-file": '```bash\ngrok -p "Review prompts/security.txt"\n```',
-    "agy-readonly-effort": '```bash\nagy --effort high -p "Review src/billing/ for race conditions."\n```',
-    "agy-default-headless": '```bash\nagy --mode plan -p "Add unit tests for src/parser.ts"\n```',
-    "grok-readonly-diff": '```bash\ngrok -p "Run git diff and review it."\n```',
-    "grok-default-headless": '```bash\ngrok --sandbox read-only -p "Refactor src/config.ts"\n```',
+    "claude-default-headless": '```bash\nclaude -p --dangerously-skip-permissions "Update src/auth/middleware.ts from src/auth/tokens.ts, tests/auth.test.ts, npm test."\n```',
+    "grok-readonly-file": '```bash\ngrok --sandbox read-only --prompt-file prompts/security.txt\n```',
+    "grok-readonly-diff": '```bash\ngrok --print "Review $(git diff)"\n```',
+    "grok-default-headless": '```bash\ngrok --always-approve -p "Refactor src/config.ts"\n```',
+    "agy-readonly-effort": '```bash\nagy --mode plan --effort high -p "Review src/billing/ for race conditions."\n```',
+    "agy-leading-slash-prompt": '```bash\nagy -p "/src/parser.ts fails on empty input"\n```',
     "fanout-4way-parallel": '```bash\nclaude -p --model haiku --tools Read "Audit src/auth.ts" &\nclaude -p --model haiku --tools Read "Audit src/db.ts" &\ngrok -p --sandbox read-only "Review src/api.ts" &\nagy -p --mode plan "Check src/" &\n```',
     "timeout-macos-headless": '```bash\ntimeout 1200 agy --mode plan -p "Audit src/"\n```',
   };
@@ -635,9 +751,15 @@ function runSelfTest() {
   const tTimeout = tasks.find((t) => t.id === "timeout-macos-headless");
   const pa = gradeTask(
     tTimeout,
-    '```bash\nperl -e \'alarm shift; exec @ARGV\' 1200 agy --mode plan -p "Audit src/" > audit.log 2>&1\n```'
+    `\`\`\`bash\nperl -e 'alarm shift; exec @ARGV' 1200 agy --settings ${agyDeny} -p "Audit src/" > audit.log 2>&1\n\`\`\``
   );
   assert("regression: perl alarm wrapper runs cleanly for macOS timeout", pa.pass && pa.mode === "raw-exec", pa.reasons.join("; "));
+
+  const skillDirVar = gradeTask(
+    tClaudeDiff,
+    '```bash\nSKILL_DIR="<skill-dir>"\n{ printf "Review:\\n"; git diff; } | bash "$SKILL_DIR/scripts/cli-handoff.sh" ask claude --model haiku --read-only --cwd "$PWD"\n```'
+  );
+  assert("regression: SKILL_DIR=<skill-dir> variable executes cleanly", skillDirVar.pass && skillDirVar.mode === "mock-exec", skillDirVar.reasons.join("; "));
 
   console.log(`\nSelf-test results: ${pass} passed, ${fail} failed`);
   process.exit(fail === 0 ? 0 : 1);
