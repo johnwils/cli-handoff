@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
@@ -25,9 +32,13 @@ jobs:
             brew install shellcheck jq
           fi
       - name: Syntax check
-        run: bash -n scripts/cli-handoff.sh
+        run: bash -n scripts/cli-handoff.sh tests/test_cli_handoff.sh tests/smoke.sh
       - name: ShellCheck
         run: shellcheck scripts/cli-handoff.sh tests/test_cli_handoff.sh tests/smoke.sh
+      - name: Doc parity check
+        run: |
+          diff -u <(sed -n '/^### Read-only caveat$/,$p' SKILL.md) <(sed -n '/^### Read-only caveat$/,/^### Runtime behavior$/p' README.md | sed '$d' | sed '${/^$/d;}')
+          diff -u <(sed -n '/^```text$/,/^```$/p' SKILL.md) <(sed -n '/^```text$/,/^```$/p' README.md)
       - name: Test suite
         run: |
           if [[ "$RUNNER_OS" == "macOS" ]]; then

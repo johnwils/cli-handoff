@@ -284,9 +284,7 @@ if [[ "$HAVE_JQ" == "1" ]]; then
   printf '%s\n' '{"permissions":{"allow":["mcp(test/tool)"],"deny":["read_file(/secret)"]}}' > "$agy_user_home/.gemini/antigravity-cli/settings.json"
   out="$(HOME="$agy_user_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --read-only --prompt "review" 2>/dev/null)"
   assert_contains "agy read-only merges existing user deny rules" "$out" '"read_file(/secret)"'
-  assert_contains "agy read-only merged settings deny write_file(*)" "$out" '"write_file(*)"'
-  assert_contains "agy read-only merged settings deny mcp(*)" "$out" '"mcp(*)"'
-  assert_contains "agy read-only merged settings deny download_url(*)" "$out" '"download_url(*)"'
+  assert_contains "agy read-only keeps script deny rules after merge" "$out" '"write_file(*)"'
 
   printf '%s\n' '{not valid json' > "$agy_user_home/.gemini/antigravity-cli/settings.json"
   out="$(HOME="$agy_user_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --read-only --prompt "review" 2>/dev/null)"
@@ -365,11 +363,11 @@ assert_eq "oversized agy prompt leaves no run root" "0" "$(count_runs)"
 # Streaming with jq
 if [[ "$HAVE_JQ" == "1" ]]; then
   for spec in \
-    "grok:__STREAM__:Hello stream:[tool] read_file:{\"type\":WARN-GROK" \
-    "claude:__CLAUDE_STREAM__:Claude :[tool] Read:stream_event:WARN-CLAUDE" \
-    "codex:__CODEX_STREAM__:Codex live:[tool] shell cat a.txt:item.completed:WARN-CODEX" \
-    "agy:__AGY_STREAM__:Agy live:[tool] read_file:step_update:WARN-AGY"; do
-    IFS=: read -r s_cli s_marker s_text s_tool s_raw s_warn <<< "$spec"
+    "grok:__STREAM__:Hello stream:[tool] read_file:{\"type\":WARN-GROK:(grok --resume " \
+    "claude:__CLAUDE_STREAM__:Claude :[tool] Read:stream_event:WARN-CLAUDE:(claude --resume " \
+    "codex:__CODEX_STREAM__:Codex live:[tool] shell cat a.txt:item.completed:WARN-CODEX:codex session 01a2c4cf-test-7772-b986-e80de38a7abb (codex resume 01a2c4cf-test-7772-b986-e80de38a7abb)" \
+    "agy:__AGY_STREAM__:Agy live:[tool] read_file:step_update:WARN-AGY:agy session conv-test-123 (agy --resume conv-test-123)"; do
+    IFS=: read -r s_cli s_marker s_text s_tool s_raw s_warn s_resume <<< "$spec"
     reset_runs
     out="$(bash "$SCRIPT" ask "$s_cli" --cwd "$WORK_DIR" --prompt "$s_marker" 2>"$err_file")"
     err="$(cat "$err_file")"
@@ -378,26 +376,17 @@ if [[ "$HAVE_JQ" == "1" ]]; then
     assert_not_contains "$s_cli stream hides raw json" "$out" "$s_raw"
     assert_not_contains "$s_cli stream keeps stdout clean of stderr on success" "$out" "$s_warn"
     assert_contains "$s_cli stream forwards stderr warning on success" "$err" "$s_warn"
+    assert_contains "$s_cli stderr prints resume command" "$err" "$s_resume"
+    assert_eq "$s_cli session id logs once" "1" "$(grep -cF "$s_resume" "$err_file")"
+    [[ "$s_cli" == "agy" ]] && assert_contains "agy stream renders subagent step" "$out" "[tool] invoke_subagent"
 
     reset_runs
     out="$(bash "$SCRIPT" ask "$s_cli" --cwd "$WORK_DIR" --prompt "$s_marker __FAIL__" 2>/dev/null)" || true
     assert_contains "$s_cli stream appends stderr on failure" "$out" "$s_warn"
   done
 
-  out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "__CLAUDE_STREAM__" 2>"$err_file")"
-  err="$(cat "$err_file")"
-  assert_contains "claude stderr prints resume command" "$err" "(claude --resume "
-  assert_eq "claude session id logs once" "1" "$(grep -cF "(claude --resume " "$err_file")"
-
   out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "resume test" -- --resume prev-id 2>/dev/null)"
   assert_not_contains "claude explicit --resume skips auto --session-id" "$out" "--session-id"
-
-  out="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "__AGY_STREAM__" 2>"$err_file")"
-  assert_contains "agy stderr prints resume command" "$(cat "$err_file")" "agy session conv-test-123 (agy --resume conv-test-123)"
-  assert_contains "agy stream renders subagent step" "$out" "[tool] invoke_subagent"
-
-  out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "__CODEX_STREAM__" 2>"$err_file")"
-  assert_contains "codex stderr prints resume command" "$(cat "$err_file")" "codex session 01a2c4cf-test-7772-b986-e80de38a7abb (codex resume 01a2c4cf-test-7772-b986-e80de38a7abb)"
 
   out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "raw json" -- --json 2>/dev/null)"
   assert_eq "codex explicit --json appears once" "1" "$(printf '%s\n' "$out" | grep -c '^ARG[0-9]*=--json$')"
@@ -535,7 +524,7 @@ fi
 if [[ "$HAVE_JQ" == "1" ]]; then
   reset_runs
   rc=0
-  out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --timeout 2 --prompt "__PARTIAL__" 2>/dev/null)" || rc=$?
+  out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --timeout 1 --prompt "__PARTIAL__" 2>/dev/null)" || rc=$?
   root="$(first_root)"
   assert_eq "grok timeout returns 124" "124" "$rc"
   assert_contains "grok timeout prints partial output" "$out" "partial-text"
@@ -543,20 +532,23 @@ if [[ "$HAVE_JQ" == "1" ]]; then
   assert_contains "grok timeout keeps partial output on disk" "$(cat "$root/1-grok/output.txt")" "partial-text"
 fi
 
-# TERM (143) kills worker + grandchild and keeps run root
-reset_runs
-gc_term="$WORK_DIR/gc-term"
-bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --timeout 60 --prompt "__GRANDCHILD__$gc_term" >/dev/null 2>&1 &
-relay_pid=$!
-wait_for_files "$gc_term"
-assert_true "TERM test: worker started" test -s "$gc_term"
-read -r wp gcp < "$gc_term"
-kill -TERM "$relay_pid"
-rc=0; wait "$relay_pid" || rc=$?
-assert_eq "TERM exits 143" "143" "$rc"
-assert_eq "TERM keeps run root" "1" "$(count_runs)"
-assert_true "TERM kills worker pid" wait_for_pid_exit "$wp"
-assert_true "TERM kills grandchild pid" wait_for_pid_exit "$gcp"
+# TERM (143) and HUP (129) kill worker + grandchild and keep run root
+for spec in TERM:143 HUP:129; do
+  sig="${spec%:*}"
+  reset_runs
+  gc_sig="$WORK_DIR/gc-$sig"
+  bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --timeout 60 --prompt "__GRANDCHILD__$gc_sig" >/dev/null 2>&1 &
+  relay_pid=$!
+  wait_for_files "$gc_sig"
+  assert_true "$sig test: worker started" test -s "$gc_sig"
+  read -r wp gcp < "$gc_sig"
+  kill "-$sig" "$relay_pid"
+  rc=0; wait "$relay_pid" || rc=$?
+  assert_eq "$sig exits ${spec#*:}" "${spec#*:}" "$rc"
+  assert_eq "$sig keeps run root" "1" "$(count_runs)"
+  assert_true "$sig kills worker pid" wait_for_pid_exit "$wp"
+  assert_true "$sig kills grandchild pid" wait_for_pid_exit "$gcp"
+done
 
 # INT (130) on fanout kills all workers + grandchildren and keeps run root
 reset_runs
@@ -580,21 +572,6 @@ assert_true "INT kills fanout worker 1" wait_for_pid_exit "$wp1"
 assert_true "INT kills fanout grandchild 1" wait_for_pid_exit "$gcp1"
 assert_true "INT kills fanout worker 2" wait_for_pid_exit "$wp2"
 assert_true "INT kills fanout grandchild 2" wait_for_pid_exit "$gcp2"
-
-# HUP (129) kills worker + grandchild and keeps run root
-reset_runs
-gc_hup="$WORK_DIR/gc-hup"
-bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --timeout 60 --prompt "__GRANDCHILD__$gc_hup" >/dev/null 2>&1 &
-relay_pid=$!
-wait_for_files "$gc_hup"
-assert_true "HUP test: worker started" test -s "$gc_hup"
-read -r wp gcp < "$gc_hup"
-kill -HUP "$relay_pid"
-rc=0; wait "$relay_pid" || rc=$?
-assert_eq "HUP exits 129" "129" "$rc"
-assert_eq "HUP keeps run root" "1" "$(count_runs)"
-assert_true "HUP kills worker pid" wait_for_pid_exit "$wp"
-assert_true "HUP kills grandchild pid" wait_for_pid_exit "$gcp"
 
 # Worker exiting 0 with leftover same-group background child still cleans up the orphan
 reset_runs

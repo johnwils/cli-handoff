@@ -1,12 +1,60 @@
 #!/usr/bin/env bash
-# Calls real CLIs and spends tokens. Usage: bash tests/smoke.sh [claude|codex|agy|grok ...]
+# Usage:
+#   bash tests/smoke.sh --flags-only [claude|codex|agy|grok ...]  # $0 contract + version-drift check
+#   bash tests/smoke.sh [claude|codex|agy|grok ...]               # live smoke test (spends tokens)
 # Note: default grok runs in throwaway temp folders may append the folder to ~/.grok/trusted_folders.toml.
 set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT_DIR/scripts/cli-handoff.sh"
+FLAGS_ONLY=0
+if [[ "${1:-}" == "--flags-only" ]]; then
+  FLAGS_ONLY=1
+  shift
+fi
 CLIS=(claude codex agy grok)
 (( $# > 0 )) && CLIS=("$@")
+
+PASS=0; FAIL=0; SKIP=0
+pass() { PASS=$((PASS + 1)); printf 'PASS: %s\n' "$1"; }
+fail() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
+skip() { SKIP=$((SKIP + 1)); printf 'SKIP: %s\n' "$1"; }
+check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
+
+check_cli_flags() {
+  local cli="$1" help ver expected="" flag flags=()
+  help="$("$cli" --help 2>&1)"
+  [[ "$cli" == "codex" ]] && help="$help"$'\n'"$(codex exec --help 2>&1)"
+  # expected: the last smoke-verified version.
+  case "$cli" in
+    claude) expected=2.1.358; flags=(-p --model --session-id --output-format stream-json --verbose --include-partial-messages --safe-mode --no-session-persistence --tools --permission-mode dontAsk --allowedTools --effort --resume) ;;
+    codex)  expected=0.180.0; flags=(exec --skip-git-repo-check -m --json --sandbox read-only --ephemeral --no-read-memories --no-subagents --ignore-user-config --ignore-rules --effort resume) ;;
+    agy)    expected=1.6.5; flags=(-p --disable-slash-commands --model --output-format stream-json --settings --effort --resume) ;;
+    grok)   expected=2.0.31; flags=(-p -m -s --output-format streaming-json --permission-mode dontAsk --sandbox --no-memory --tools --disallowed-tools --deny --no-subagents --effort --resume) ;;
+  esac
+  for flag in "${flags[@]}"; do
+    check "$cli --help includes $flag" grep -qE -- "(^|[^A-Za-z0-9_-])${flag}([^A-Za-z0-9_-]|$)" <<< "$help"
+  done
+  ver="$("$cli" --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+  if [[ -n "$ver" && "$ver" == "$expected" ]]; then
+    pass "$cli version matches last smoke-verified ($ver)"
+  else
+    printf 'NOTE: %s version drift (verified %s, installed %s) - run: bash tests/smoke.sh %s\n' "$cli" "$expected" "${ver:-unknown}" "$cli"
+  fi
+}
+
+if [[ "$FLAGS_ONLY" == "1" ]]; then
+  for cli in "${CLIS[@]}"; do
+    if ! command -v "$cli" >/dev/null 2>&1; then
+      skip "$cli is not installed"
+      continue
+    fi
+    check_cli_flags "$cli"
+  done
+  printf '\nResults: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
+  [[ "$FAIL" -eq 0 ]]
+  exit $?
+fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cli-handoff-smoke.XXXXXX")"
 WORK_DIR="$(cd "$WORK_DIR" && pwd -P)"
@@ -14,12 +62,6 @@ export CLI_HANDOFF_DIR="$WORK_DIR/runs"
 trap 'rm -rf "$WORK_DIR"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-
-PASS=0; FAIL=0; SKIP=0
-pass() { PASS=$((PASS + 1)); printf 'PASS: %s\n' "$1"; }
-fail() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
-skip() { SKIP=$((SKIP + 1)); printf 'SKIP: %s\n' "$1"; }
-check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 
 # Stdio MCP server with one tool that writes a marker file.
 cat > "$WORK_DIR/probe.js" <<'EOF'

@@ -74,32 +74,33 @@ bash scripts/cli-handoff.sh fanout \
 
 `--read-only` is the only mode the script adds. `fanout` is always read-only. Without it, each CLI uses your own config and permissions.
 
-- `claude`: `--safe-mode`, `--no-session-persistence`, `--permission-mode dontAsk` and only `Read,Glob,Grep,WebSearch,WebFetch`.
-- `codex`: `--sandbox read-only`, `--ephemeral`, `--no-read-memories`, `--no-subagents`, `--ignore-user-config` and `--ignore-rules`.
-- `grok`: `--permission-mode dontAsk`, `--sandbox read-only`, `--no-memory`, `--no-subagents`, `--disallowed-tools FetchMcpResource`, deny rules for `Edit`, `Bash` and `MCPTool`, and `--tools read_file,grep,list_dir,web_search,web_fetch` (Grok still exposes `glob` and tool discovery, and omits `web_fetch` when disabled in config).
-- `agy`: `--settings` denies `write_file(*)`, `command(*)`, `mcp(*)`, `execute_url(*)` and `download_url(*)`. With `jq`, the script keeps your `permissions.deny` rules. Upstream `agy` deny rules do not block MCP resource tools (`list_resources`, `read_resource`), `invoke_subagent` (including `Workspace: "branch"` git worktrees) or `schedule`, so do not run `agy --read-only` on untrusted repos.
+- `claude`: passes `--safe-mode`, `--no-session-persistence`, `--permission-mode dontAsk`, and only `Read,Glob,Grep,WebSearch,WebFetch`.
+- `codex`: passes `--sandbox read-only`, `--ephemeral`, `--no-read-memories`, `--no-subagents`, `--ignore-user-config`, and `--ignore-rules`.
+- `grok`: passes `--permission-mode dontAsk`, `--sandbox read-only`, `--no-memory`, `--no-subagents`, `--disallowed-tools FetchMcpResource`, deny rules for `Edit`, `Bash`, and `MCPTool`, and `--tools read_file,grep,list_dir,web_search,web_fetch`. Grok still exposes `glob` and tool discovery, and omits `web_fetch` when disabled in config.
+- `agy`: passes `--settings` to deny `write_file(*)`, `command(*)`, `mcp(*)`, `execute_url(*)`, and `download_url(*)`. With `jq`, the script keeps your `permissions.deny` rules. Upstream `agy` deny rules do not block `list_resources`, `read_resource`, `invoke_subagent` (which can create git worktrees with `Workspace: "branch"`), or `schedule`. Do not run `agy --read-only` on untrusted repos.
 - Only `--effort` with a non-flag value can follow `--`. The script prints no resume command. `claude` and `codex` do not save the session. If you resume a `grok` or `agy` read-only session by hand, these limits do not apply.
 - Read tools can read files outside `--cwd` and through symlinks. Web search stays on (and `WebFetch` on `claude`). Do not run a worker where secrets sit next to untrusted text.
-- `claude`, `grok` and `agy` have no shell (pipe `git diff` into the prompt). `codex` runs read-only commands inside its sandbox and blocks writes. Leave out `--read-only` if the worker must edit files or run write commands.
+- `claude`, `grok`, and `agy` have no shell (pipe `git diff` into the prompt). `codex` runs read-only commands inside its sandbox and blocks writes. Leave out `--read-only` if the worker must edit files or run write commands.
 
 ### Runtime behavior
 
-- **Default permissions:** The script passes no permission, mode, tool or sandbox flags. Headless runs cannot ask for approval. Pass provider flags after `--` to grant more.
-- **Added flags, env and prompt size:** Adds a session ID for default `claude` and `grok` runs, `--skip-git-repo-check` for `codex` and `--disable-slash-commands` for `agy`. Unsets `CLAUDECODE`, and unsets `CLAUDE_CODE_EFFORT_LEVEL` when `--effort` is passed to `claude`. `claude`, `codex` and `grok` receive prompts on stdin. `agy` passes prompts via argv and fails fast above the safe argv limit.
-- **Output and exit codes:** Worker output goes to stdout. Status, resume commands and stderr from successful workers go to stderr. `ask` returns the worker exit code, `124` on timeout or `1` on stream or filter errors. `fanout` returns `124` on any timeout or `1` on any failure.
-- **Without `jq`:** Output is raw with stderr merged into stdout, and stream error checks are off. Passing `--output-format` after `--` (or `--json` on `codex`) uses the same raw path.
-- **Cleanup:** Workers run in their own process groups. Reaping cleans leftover same-group children even after exit `0`. Failure, timeout, `INT`, `TERM` or `HUP` kills worker process trees and keeps the run directory (`run kept: <dir>`). Successful runs delete it. `SIGKILL` on `cli-handoff.sh` or a `setsid`-detached child cannot be trapped and can leave orphans.
+- **Default permissions:** The script passes no permission, mode, tool, or sandbox flags. Headless runs cannot ask for approval. Pass provider flags after `--` to grant more.
+- **Added flags, env, and prompt size:** Adds a session ID for default `claude` and `grok` runs, `--skip-git-repo-check` for `codex`, and `--disable-slash-commands` for `agy`. Unsets `CLAUDECODE`, and unsets `CLAUDE_CODE_EFFORT_LEVEL` when `--effort` is passed to `claude`. `claude`, `codex`, and `grok` receive prompts on stdin. `agy` passes prompts via argv and fails fast above the safe argv limit.
+- **Output and exit codes:** Worker output goes to stdout. Status, resume commands, and stderr from successful workers go to stderr. `ask` returns the worker exit code, `124` on timeout, or `1` on stream or filter errors. `fanout` returns `124` on any timeout or `1` on any failure.
+- **Without `jq`:** Output is raw with stderr merged into stdout, and stream error checks turn off. Passing `--output-format` after `--` (or `--json` on `codex`) uses the same raw path.
+- **Cleanup:** Workers run in their own process groups. Reaping cleans leftover same-group children even after exit `0`. Failure, timeout, `INT`, `TERM`, or `HUP` kills worker process trees and keeps the run directory (`run kept: <dir>`). Successful runs delete it. `SIGKILL` on `cli-handoff.sh` or a `setsid`-detached child cannot be trapped and can leave orphans.
 
 ## Development
 
 ```bash
-bash -n scripts/cli-handoff.sh
+bash -n scripts/cli-handoff.sh tests/test_cli_handoff.sh tests/smoke.sh
 shellcheck scripts/cli-handoff.sh tests/test_cli_handoff.sh tests/smoke.sh
 bash tests/test_cli_handoff.sh
+bash tests/smoke.sh --flags-only
 node evals/run.mjs --self-test
 ```
 
-See [evals/README.md](evals/README.md) for the evaluation harness and full results. Manual live smoke test (spends tokens): `bash tests/smoke.sh [cli...]`.
+See [evals/README.md](evals/README.md) for the evaluation harness and full results. Run `bash tests/smoke.sh --flags-only` for a zero-token CLI flag-contract and version-drift check, or `bash tests/smoke.sh [cli...]` for the manual live smoke test (spends tokens).
 
 ## License
 

@@ -72,7 +72,7 @@ set_stream_filter() {
         elif $e.type == "result" and $e.is_error == true then .e = true else . end'
       body='if $e.type == "stream_event" and $e.event.type == "content_block_delta" and $e.event.delta.type == "text_delta" then ($e.event.delta.text // "")
         elif $e.type == "assistant" then (($e.message.content // [])[] | select(.type == "tool_use") | "\n[tool] \(.name // "?") \(.input // {} | tojson | .[0:120])\n")
-        elif $e.type == "result" and $e.is_error == true then "\n[error] \(($e.result | ne) // (($e.errors // []) | if length > 0 then join("; ") else null end | ne) // "unknown")\n"
+        elif $e.type == "result" and $e.is_error == true then "\n[error] \(($e.result | ne) // (($e.errors // []) | join("; ") | ne) // "unknown")\n"
         elif $e.type == "result" then (if .d then "\n" else ($e.result // "") + "\n" end) else empty end'
       ;;
     agy)
@@ -209,6 +209,10 @@ new_session_id() {
   fi
 }
 
+append_stderr() {
+  [[ ! -s "$1/stderr.txt" ]] || cat "$1/stderr.txt" >> "$1/output.txt"
+}
+
 emit_worker_stderr() {
   local run_dir="$1" rc="$2" label="${3:-}"
   if [[ "$rc" == "0" && -s "$run_dir/stderr.txt" ]]; then
@@ -223,12 +227,11 @@ require_cli() {
 }
 
 cmd_detect() {
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      -h|--help) usage; return 0 ;;
-      *) die "unknown option for detect: $1" ;;
-    esac
-  done
+  if (( $# > 0 )); then
+    [[ "$1" == "-h" || "$1" == "--help" ]] || die "unknown option for detect: $1"
+    usage
+    return 0
+  fi
   local tool tool_path found=0
   for tool in "${SUPPORTED_CLIS[@]}"; do
     if tool_path="$(command -v "$tool" 2>/dev/null)"; then
@@ -256,20 +259,15 @@ set_readonly_flags() {
 }
 
 check_readonly_args() {
-  local val
+  local val n
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --effort=*)
-        val="${1#--effort=}"
-        [[ -n "$val" && "$val" != -* ]] || die "--effort requires a non-flag value"
-        shift
-        ;;
-      --effort)
-        [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "--effort requires a non-flag value"
-        shift 2
-        ;;
+      --effort=*) val="${1#*=}"; n=1 ;;
+      --effort)   val="${2-}"; n=2 ;;
       *) die "--read-only allows only --effort after --, got: $1" ;;
     esac
+    [[ -n "$val" && "$val" != -* ]] || die "--effort requires a non-flag value"
+    shift "$n"
   done
 }
 
@@ -331,8 +329,8 @@ check_prompt_ready() {
   LC_ALL=C grep -q '[^[:space:]]' "$file" || die "${label:+task }prompt is empty${label:+ for $label}"
   [[ "$cli" == "agy" ]] || return 0
   limit=524288
-  [[ "$(uname -s)" == "Linux" ]] && limit=120000
-  bytes="$(wc -c < "$file" | tr -d ' ')"
+  [[ "$OSTYPE" == linux* ]] && limit=120000
+  bytes=$(( $(wc -c < "$file") ))
   (( bytes <= limit )) || die "agy prompt (${bytes} bytes) exceeds safe argv limit (${limit} bytes); reference files on disk or use claude, codex, or grok"
 }
 
@@ -424,7 +422,7 @@ run_worker() {
     for stage_rc in "${pipe_rc[@]}"; do
       [[ "$rc" != "0" || "$stage_rc" == "0" ]] || rc=1
     done
-    [[ "$rc" != "0" && -s "$run_dir/stderr.txt" ]] && cat "$run_dir/stderr.txt" >> "$run_dir/output.txt"
+    [[ "$rc" == "0" ]] || append_stderr "$run_dir"
   else
     "${cmd[@]}" < "$stdin_file" > "$run_dir/output.txt" 2>&1
     rc=$?
@@ -465,7 +463,7 @@ wait_for_runs() {
           continue
         fi
         if [[ ! -f "${run_dirs[$i]}/exit_code" ]]; then
-          [[ -s "${run_dirs[$i]}/stderr.txt" ]] && cat "${run_dirs[$i]}/stderr.txt" >> "${run_dirs[$i]}/output.txt"
+          append_stderr "${run_dirs[$i]}"
           write_exit_code "${run_dirs[$i]}" 1
         fi
       fi
@@ -483,7 +481,7 @@ wait_for_runs() {
       for i in "${timed_out[@]}"; do
         run_dir="${run_dirs[$i]}"
         [[ ! -f "$run_dir/exit_code" ]] || continue
-        [[ -s "$run_dir/stderr.txt" ]] && cat "$run_dir/stderr.txt" >> "$run_dir/output.txt"
+        append_stderr "$run_dir"
         printf '\n[cli-handoff] timed out after %ss\n' "$timeout" >> "$run_dir/output.txt"
         write_exit_code "$run_dir" 124
       done
@@ -541,15 +539,11 @@ cmd_ask() {
   local run_dir="$RUN_ROOT/1-$cli"
   mkdir -p "$run_dir"
 
-  if [[ "$prompt_file_set" == "1" ]]; then
-    if [[ "$prompt_file" == "-" ]]; then
-      cat > "$run_dir/prompt.txt"
-    else
-      read_prompt_file "$prompt_file" "$run_dir/prompt.txt" "prompt file"
-    fi
+  if [[ "$prompt_file_set" == "1" && "$prompt_file" != "-" ]]; then
+    read_prompt_file "$prompt_file" "$run_dir/prompt.txt" "prompt file"
   elif [[ "$prompt_set" == "1" ]]; then
     printf '%s' "$prompt" > "$run_dir/prompt.txt"
-  elif [[ ! -t 0 ]]; then
+  elif [[ "$prompt_file_set" == "1" || ! -t 0 ]]; then
     cat > "$run_dir/prompt.txt"
   else
     die "provide a prompt via --prompt, --prompt-file, or stdin"
