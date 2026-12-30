@@ -24,7 +24,7 @@ Grok updated the middleware and added the expired-token test. All 18 tests pass.
 npx skills add johnwils/cli-handoff -g
 ```
 
-Requires `bash` (macOS Bash 3.2+ or Linux/WSL). Optional `jq` adds clean text/`[tool]` extraction for `claude`, `agy`, and `grok`, Claude `is_error` exit handling, `agy` resume IDs, and `agy` `permissions.deny` merging.
+Requires `bash` (macOS Bash 3.2+ or Linux/WSL). Optional `jq` adds clean text and `[tool]` lines for `claude`, `agy`, and `grok`, error detection for all three, `agy` resume IDs, and `agy` `permissions.deny` merging.
 
 ## Supported CLIs
 
@@ -83,21 +83,24 @@ bash scripts/cli-handoff.sh fanout \
 
 ### Read-only caveat
 
-`--read-only` is the only mode the script adds. `fanout` is always read-only. Without it, each CLI runs with your own config and permissions, as if you ran it yourself.
+`--read-only` is the only mode that the script adds. `fanout` is always read-only. Without it, each CLI uses your own config and permissions.
 
-- `claude`: `--safe-mode`, only the `Read,Glob,Grep,WebSearch,WebFetch` tools, and `--permission-mode dontAsk`.
-- `grok`: `--permission-mode dontAsk`, only the `read_file,grep,list_dir,web_search,web_fetch` tools, `--deny Edit,Bash,MCPTool`, and `--no-subagents`.
-- `agy`: `--settings` denies `write_file(*)`, `command(*)`, `mcp(*)`, and `execute_url(*)` (merging your `permissions.deny` rules when `jq` is installed).
-- Each CLI's permission system enforces this, not the script or an OS sandbox.
-- Web search and fetch stay on. A worker that reads hostile content can send file contents out in a URL or search query. Do not use it where secrets sit next to untrusted text.
-- Only `--effort` may follow `--`, and no resume command is printed.
-- There is no shell. Put `git diff` output in the prompt, or drop `--read-only` when the worker must run commands.
+- `claude`: `--safe-mode`, `--permission-mode dontAsk`, and only the `Read,Glob,Grep,WebSearch,WebFetch` tools.
+- `grok`: `--permission-mode dontAsk`, `--no-subagents`, deny rules for `Edit`, `Bash`, and `MCPTool`, and only the `read_file,grep,list_dir,web_search,web_fetch` tools.
+- `agy`: `--settings` denies `write_file(*)`, `command(*)`, `mcp(*)`, and `execute_url(*)`. With `jq`, the script keeps your `permissions.deny` rules.
+- Each CLI's permission system enforces the limits. The script is not an OS sandbox.
+- Web search and fetch stay on. A worker that reads hostile content can send file contents out in a URL or a search query. Do not use a worker where secrets sit next to untrusted text.
+- Only `--effort` can follow `--`. The script prints no resume command. If you resume a read-only session by hand, the limits do not apply.
+- There is no shell. Put `git diff` output in the prompt. If the worker must run commands, leave out `--read-only`.
 
 ### Runtime behavior
 
-- **Default permissions:** The script passes no permission, mode, tool, or sandbox flags, so your CLI config decides what a worker may do. Headless runs cannot prompt for approval. Pass provider flags after `--` to grant more. `agy` always gets `--disable-slash-commands`.
-- **Output and exit codes:** Worker output goes to stdout; status, streamed stderr (on exit `0`), and resume commands (`claude --resume`, `agy --resume`, `grok --resume`) go to stderr. `ask` returns the worker exit code, `124` on timeout, or `1` on a Claude `is_error`, `grok` error event, non-`SUCCESS` `agy` result, or `jq` filter failure (these need `jq`). `fanout` returns `124` if any worker times out, else `1` if any worker fails.
-- **Cleanup:** Each worker runs in its own process group. Failure, timeout, or `INT`/`TERM`/`HUP` kills worker process trees cleanly and keeps the run dir (`run kept: <dir>`). Successful runs delete it.
+- **Default permissions:** The script passes no permission, mode, tool, or sandbox flags, so your CLI config decides what a worker can do. A headless run cannot ask you for approval. To grant more, pass provider flags after `--`.
+- **What the script does change:** It adds a session ID for `claude` and `grok`, and `--disable-slash-commands` for `agy`. It sets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` and unsets `CLAUDECODE`.
+- **Output:** Worker output goes to stdout. Status, resume commands, and the stderr of a successful worker go to stderr.
+- **Exit codes:** `ask` returns the worker exit code, or `124` on timeout. It returns `1` on a Claude `is_error`, a `grok` error event, a non-`SUCCESS` `agy` result, or a `jq` filter failure. `fanout` returns `124` if a worker times out, else `1` if a worker fails.
+- **Raw output:** Without `jq`, or if you pass `--output-format` after `--`, worker stderr merges into stdout and the error checks above are off.
+- **Cleanup:** Each worker runs in its own process group. A failure, a timeout, `INT`, `TERM`, or `HUP` kills the worker process trees and keeps the run directory (`run kept: <dir>`). Successful runs delete it.
 
 ## Evaluations
 

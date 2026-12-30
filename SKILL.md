@@ -19,7 +19,7 @@ Supported CLIs: `claude` (`claude -p`), `agy` (`agy -p`), `grok` (`grok -p`). Ou
 ### When not to delegate
 
 - Trivial or single-file edits you can do directly.
-- Parallel writes to shared or coupled files (hand off writes sequentially instead).
+- Parallel writes to shared or coupled files (hand off the writes one at a time).
 - Cross-file or cross-section consistency checks needing one shared context.
 
 ## Workflow
@@ -36,7 +36,7 @@ bash "<skill-dir>/scripts/cli-handoff.sh" detect
 
 ### 2. Ask one CLI
 
-The CLI runs with your own permissions unless you pass `--read-only`. Output goes to stdout; status and resume commands go to stderr.
+The CLI runs with your own permissions unless you pass `--read-only`. Output goes to stdout. Status and resume commands go to stderr.
 
 ```bash
 bash "<skill-dir>/scripts/cli-handoff.sh" ask agy --read-only --cwd "$PWD" --prompt "List the top 3 risks in src/."
@@ -79,24 +79,24 @@ Use `cli[:model]=@/path/to/prompt.txt` for multiline task prompts.
 
 ## Rules
 
-- Always call `scripts/cli-handoff.sh` rather than ad-hoc raw CLI invocations so `--read-only` enforcement, timeouts, and cleanup stay normalized.
-- Pass `--read-only` unless edits or shell/test runs are requested.
-- Set the calling tool timeout above `--timeout` (default `900`s) or run in background; `INT`/`TERM`/`HUP` kills worker process trees.
-- Failed, timed-out (exit `124`), or interrupted runs keep their run dir (`run kept: <dir>` on stderr; root set by `CLI_HANDOFF_DIR`). Successful runs delete it. Never report exit `124` or a non-zero exit as complete.
-- Continue sessions via stderr commands: `claude --resume <id>`, `agy --resume <id>` (needs `jq`), or `grok --resume <id>` (not printed for read-only runs). `claude` and `grok` skip auto session IDs if you pass a session flag.
-- With `jq`, `claude`, `agy`, and `grok` emit clean text and `[tool]` lines; worker stderr forwards to stderr on exit `0` and appends to output on failure/timeout. An error event from `grok` or a non-`SUCCESS` `agy` result fails the run.
+- Always call `scripts/cli-handoff.sh` rather than ad-hoc raw CLI invocations so that `--read-only`, timeouts, and cleanup behave the same way.
+- Pass `--read-only` unless the user asks for edits, shell commands, or test runs.
+- Set the timeout of the calling tool above `--timeout` (default `900` seconds), or run the call in the background. `INT`, `TERM`, and `HUP` kill the worker process trees.
+- Failed, timed-out (exit `124`), and interrupted runs keep their run directory. Stderr shows `run kept: <dir>`, and `CLI_HANDOFF_DIR` sets the root. Successful runs delete the directory. Never report exit `124` or a non-zero exit as complete.
+- To continue a session, use the command on stderr: `claude --resume <id>`, `agy --resume <id>` (needs `jq`), or `grok --resume <id>`. Read-only runs print none. If you pass a session flag to `claude` or `grok`, the script adds no session ID.
+- With `jq`, output is clean text and `[tool]` lines, and a Claude `is_error`, a `grok` error event, or a non-`SUCCESS` `agy` result fails the run. Without `jq`, or if you pass `--output-format` after `--`, you get raw output with stderr merged into it, and those three checks are off.
 - Inside a worker (`CLI_HANDOFF_DEPTH` set), `ask` and `fanout` fail unless `--allow-nested` is passed.
 - Treat cross-model review findings as hypotheses. Verify against code and tests before editing.
 - Summarize worker output for the user instead of pasting raw logs.
 
 ### Read-only caveat
 
-`--read-only` is the only mode the script adds. `fanout` is always read-only. Without it, each CLI runs with your own config and permissions, as if you ran it yourself.
+`--read-only` is the only mode that the script adds. `fanout` is always read-only. Without it, each CLI uses your own config and permissions.
 
-- `claude`: `--safe-mode`, only the `Read,Glob,Grep,WebSearch,WebFetch` tools, and `--permission-mode dontAsk`.
-- `grok`: `--permission-mode dontAsk`, only the `read_file,grep,list_dir,web_search,web_fetch` tools, `--deny Edit,Bash,MCPTool`, and `--no-subagents`.
-- `agy`: `--settings` denies `write_file(*)`, `command(*)`, `mcp(*)`, and `execute_url(*)` (merging your `permissions.deny` rules when `jq` is installed).
-- Each CLI's permission system enforces this, not the script or an OS sandbox.
-- Web search and fetch stay on. A worker that reads hostile content can send file contents out in a URL or search query. Do not use it where secrets sit next to untrusted text.
-- Only `--effort` may follow `--`, and no resume command is printed.
-- There is no shell. Put `git diff` output in the prompt, or drop `--read-only` when the worker must run commands.
+- `claude`: `--safe-mode`, `--permission-mode dontAsk`, and only the `Read,Glob,Grep,WebSearch,WebFetch` tools.
+- `grok`: `--permission-mode dontAsk`, `--no-subagents`, deny rules for `Edit`, `Bash`, and `MCPTool`, and only the `read_file,grep,list_dir,web_search,web_fetch` tools.
+- `agy`: `--settings` denies `write_file(*)`, `command(*)`, `mcp(*)`, and `execute_url(*)`. With `jq`, the script keeps your `permissions.deny` rules.
+- Each CLI's permission system enforces the limits. The script is not an OS sandbox.
+- Web search and fetch stay on. A worker that reads hostile content can send file contents out in a URL or a search query. Do not use a worker where secrets sit next to untrusted text.
+- Only `--effort` can follow `--`. The script prints no resume command. If you resume a read-only session by hand, the limits do not apply.
+- There is no shell. Put `git diff` output in the prompt. If the worker must run commands, leave out `--read-only`.

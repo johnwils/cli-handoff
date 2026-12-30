@@ -29,3 +29,5 @@ node evals/run.mjs --self-test                                    # grader check
 OPENROUTER_API_KEY=... node evals/run.mjs --model anthropic/claude-haiku-5.5 --trials 3
 OPENROUTER_API_KEY=... node evals/run.mjs --model anthropic/claude-sonnet-5.6 --trials 3
 ```
+
+To save the results, add `--out <file>`.
