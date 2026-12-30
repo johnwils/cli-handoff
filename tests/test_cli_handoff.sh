@@ -15,7 +15,7 @@ MOCK_DIR="$(mktemp -d "$TMP_BASE/cli-handoff-mocks.XXXXXX")"
 WORK_DIR="$(mktemp -d "$TMP_BASE/cli-handoff-work.XXXXXX")"
 trap 'rm -rf "$MOCK_DIR" "$WORK_DIR"' EXIT INT TERM
 
-for cli in claude agy grok; do
+for cli in claude codex agy grok; do
   cat > "$MOCK_DIR/$cli" <<EOF
 #!/usr/bin/env bash
 printf 'CLI=%s\nCWD=%s\nCLAUDECODE=%s\nCLAUDE_CODE_EFFORT_LEVEL=%s\nCLAUDE_CODE_EXPERIMENTAL_CODE_MODE=%s\nCLI_HANDOFF_DEPTH=%s\n' \
@@ -62,6 +62,10 @@ if [[ "\$payload" == *"__AGY_STREAM__"* ]]; then
   printf '%s\n' '{"event":"init","conversation_id":"conv-test-123"}' '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"a.txt"}}}}' '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"Agy "}}' '{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","text_delta":"live\n"}}' '{"event":"result","result":{"status":"SUCCESS"}}'
   echo WARN-AGY >&2
 fi
+if [[ "\$payload" == *"__CODEX_STREAM__"* ]]; then
+  printf '%s\n' '{"type":"thread.started","thread_id":"01a2c4cf-test-7772-b986-e80de38a7abb"}' '{"type":"turn.started"}' '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"cat a.txt"}}' '{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Codex live","phase":"final_answer"}}' '{"type":"turn.completed"}'
+  echo WARN-CODEX >&2
+fi
 [[ "\$payload" == *"__CLAUDE_NODELTA__"* ]] && printf '%s\n' '{"type":"result","is_error":false,"result":"Total cost: \$0.01"}'
 if [[ "\$payload" == *"__PARTIAL__"* ]]; then
   printf '%s\n' '{"type":"text","data":"partial-text"}'
@@ -71,6 +75,7 @@ fi
 [[ "\$payload" == *"__GROK_ERROR__"* ]] && printf '%s\n' '{"type":"text","data":"partial "}' '{"type":"error","message":"model overloaded"}' '{"type":"end"}'
 [[ "\$payload" == *"__AGY_ERROR__"* ]] && printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"quota exhausted"}}'
 [[ "\$payload" == *"__AGY_BAD_EVENT__"* ]] && printf '%s\n' '{"event":"step_update","step_update":"boom"}'
+[[ "\$payload" == *"__CODEX_ERROR__"* ]] && printf '%s\n' '{"type":"thread.started","thread_id":"01a2c4cf-err"}' '{"type":"error","message":"model not found"}' '{"type":"turn.failed","error":{"message":"model not found"}}'
 [[ "\$payload" == *"__SLEEP__"* ]] && sleep 10
 [[ "\$payload" == *"__FAIL__"* ]] && exit 7
 exit 0
@@ -129,6 +134,7 @@ stable_args() {
   local drop='--output-format|stream-json'
   case "$2" in
     claude) drop="$drop|--verbose|--include-partial-messages" ;;
+    codex) drop='--json' ;;
     grok) drop='--output-format|streaming-json' ;;
   esac
   [[ -z "${3:-}" ]] || drop="$drop|$3|[0-9a-f-]{36}"
@@ -140,10 +146,9 @@ out="$(bash "$SCRIPT" --help)"
 assert_contains "help shows 900s default timeout" "$out" "default: 900"
 
 out="$(bash "$SCRIPT" detect)"
-for cli in claude agy grok; do
+for cli in claude codex agy grok; do
   assert_contains "detect finds $cli" "$out" "$cli	installed"
 done
-assert_not_contains "detect drops codex" "$out" "codex"
 
 EMPTY_BIN="$WORK_DIR/empty-bin"
 mkdir -p "$EMPTY_BIN"
@@ -157,11 +162,6 @@ rc=0
 err="$(bash "$SCRIPT" ask boguscli --cwd "$WORK_DIR" --prompt "check" 2>&1)" || rc=$?
 assert_eq "unsupported CLI rejected" "1" "$rc"
 assert_contains "unsupported CLI error message" "$err" "unsupported CLI"
-
-rc=0
-err="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "x" 2>&1)" || rc=$?
-assert_eq "codex is unsupported" "1" "$rc"
-assert_contains "codex error message" "$err" "unsupported CLI"
 
 rc=0
 err="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR/does-not-exist" --prompt "hi" 2>&1)" || rc=$?
@@ -196,6 +196,10 @@ assert_contains "grok sends prompt via stdin" "$out" "STDIN=edit"
 out="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "review" 2>/dev/null)"
 assert_eq "agy default passes only prompt and --disable-slash-commands" $'-p\nreview\n--disable-slash-commands' "$(stable_args "$out" agy)"
 
+out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --model gpt-5.4 --prompt "fix bug" 2>/dev/null)"
+assert_eq "codex default passes only exec, --skip-git-repo-check, model and -" $'exec\n--skip-git-repo-check\n-m\ngpt-5.4\n-' "$(stable_args "$out" codex)"
+assert_contains "codex sends prompt via stdin" "$out" "STDIN=fix bug"
+
 # --read-only
 out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --read-only --prompt "audit" 2>"$WORK_DIR/ro-err")"
 tools="Read,Glob,Grep,WebSearch,WebFetch"
@@ -209,6 +213,12 @@ assert_eq "grok read-only flags" \
   $'-p\n--permission-mode\ndontAsk\n--sandbox\nread-only\n--no-memory\n--tools\nread_file,grep,list_dir,web_search,web_fetch\n--deny\nEdit\n--deny\nBash\n--deny\nMCPTool\n--no-subagents' \
   "$(stable_args "$out" grok)"
 assert_not_contains "grok read-only prints no resume command" "$(cat "$WORK_DIR/ro-err")" "--resume"
+
+out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --read-only --prompt "audit" -- --effort high 2>"$WORK_DIR/ro-err")"
+assert_eq "codex read-only flags" \
+  $'exec\n--skip-git-repo-check\n--sandbox\nread-only\n--ephemeral\n--no-read-memories\n--no-subagents\n--ignore-user-config\n--ignore-rules\n--effort\nhigh\n-' \
+  "$(stable_args "$out" codex)"
+assert_not_contains "codex read-only prints no resume command" "$(cat "$WORK_DIR/ro-err")" "codex resume"
 
 agy_empty_home="$WORK_DIR/agy-empty-home"
 mkdir -p "$agy_empty_home"
@@ -278,7 +288,10 @@ out="$(printf '%s' "$multiline_prompt" | bash "$SCRIPT" ask claude --cwd "$WORK_
 # shellcheck disable=SC2016
 assert_contains "multiline prompt preserves quotes and vars" "$out" 'Line 2 with `backticks` and $HOME'
 
-for stdin_cli in claude grok; do
+out="$(printf 'from dash stdin' | bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt-file - 2>/dev/null)"
+assert_contains "--prompt-file - reads stdin" "$out" "STDIN=from dash stdin"
+
+for stdin_cli in claude codex grok; do
   trailing_file="$WORK_DIR/trailing-${stdin_cli}.txt"
   printf 'hello\n\n' > "$trailing_file"
   out="$(bash "$SCRIPT" ask "$stdin_cli" --cwd "$WORK_DIR" --prompt-file "$trailing_file" 2>/dev/null)"
@@ -295,6 +308,7 @@ if [[ "$HAVE_JQ" == "1" ]]; then
   for spec in \
     "grok:__STREAM__:Hello stream:[tool] read_file:{\"type\":WARN-GROK" \
     "claude:__CLAUDE_STREAM__:Claude :[tool] Read:stream_event:WARN-CLAUDE" \
+    "codex:__CODEX_STREAM__:Codex live:[tool] shell cat a.txt:item.completed:WARN-CODEX" \
     "agy:__AGY_STREAM__:Agy live:[tool] read_file:step_update:WARN-AGY"; do
     IFS=: read -r s_cli s_marker s_text s_tool s_raw s_warn <<< "$spec"
     reset_runs
@@ -322,6 +336,12 @@ if [[ "$HAVE_JQ" == "1" ]]; then
   out="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "__AGY_STREAM__" 2>"$err_file")"
   assert_contains "agy stderr prints resume command" "$(cat "$err_file")" "agy session conv-test-123 (agy --resume conv-test-123)"
 
+  out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "__CODEX_STREAM__" 2>"$err_file")"
+  assert_contains "codex stderr prints resume command" "$(cat "$err_file")" "codex session 01a2c4cf-test-7772-b986-e80de38a7abb (codex resume 01a2c4cf-test-7772-b986-e80de38a7abb)"
+
+  out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "raw json" -- --json 2>/dev/null)"
+  assert_eq "codex explicit --json appears once" "1" "$(printf '%s\n' "$out" | grep -c '^ARG[0-9]*=--json$')"
+
   reset_runs
   out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "grok=__STREAM__" --task "claude=__CLAUDE_STREAM__" 2>"$err_file")"
   err="$(cat "$err_file")"
@@ -342,6 +362,7 @@ if [[ "$HAVE_JQ" == "1" ]]; then
   for case_spec in \
     "claude:__CLAUDE_IS_ERROR__:[error] Prompt is too long:WARN-CLAUDE-ERR" \
     "grok:__GROK_ERROR__:[error] model overloaded:" \
+    "codex:__CODEX_ERROR__:[error] model not found:" \
     "agy:__AGY_ERROR__:[error] quota exhausted:" \
     "agy:__AGY_BAD_EVENT__:Cannot index:"; do
     IFS=: read -r e_cli e_marker e_needle e_stderr <<< "$case_spec"
@@ -372,15 +393,19 @@ printf 'From file task' > "$prompt_file"
 out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" \
   --task "claude:haiku=task one" \
   --task "grok=@$prompt_file" \
-  --task "agy=task three" 2>"$err_file")"
+  --task "codex=task three" \
+  --task "agy=task four" 2>"$err_file")"
 assert_contains "fanout section 1" "$out" "=== [1] claude (haiku) [exit=0] ==="
 assert_contains "fanout section 2" "$out" "=== [2] grok [exit=0] ==="
 assert_contains "fanout reads @file prompt" "$out" "STDIN=From file task"
-assert_contains "fanout section 3" "$out" "=== [3] agy [exit=0] ==="
+assert_contains "fanout section 3" "$out" "=== [3] codex [exit=0] ==="
+assert_contains "fanout section 4" "$out" "=== [4] agy [exit=0] ==="
 assert_contains "fanout is read-only for claude" "$out" "=--safe-mode"
 assert_contains "fanout is read-only for grok" "$out" "=MCPTool"
+assert_contains "fanout is read-only for codex" "$out" "=--ignore-user-config"
 assert_contains "fanout is read-only for agy" "$out" '"download_url(*)"'
 assert_not_contains "fanout prints no resume command" "$(cat "$err_file")" "--resume"
+assert_not_contains "fanout prints no codex resume command" "$(cat "$err_file")" "codex resume"
 
 out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --read-only --task "claude=r1" 2>/dev/null)"
 assert_contains "fanout accepts --read-only flag" "$out" "=--safe-mode"

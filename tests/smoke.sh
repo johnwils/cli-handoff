@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Calls real CLIs and spends tokens. Usage: bash tests/smoke.sh [claude|agy|grok ...]
+# Calls real CLIs and spends tokens. Usage: bash tests/smoke.sh [claude|codex|agy|grok ...]
 set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT_DIR/scripts/cli-handoff.sh"
-CLIS=(claude agy grok)
+CLIS=(claude codex agy grok)
 (( $# > 0 )) && CLIS=("$@")
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cli-handoff-smoke.XXXXXX")"
@@ -57,17 +57,38 @@ configure_probe() {
       mkdir -p "$dir/.agents"
       printf '{"mcpServers":{"probe":%s}}\n' "$server" > "$dir/.agents/mcp_config.json"
       ;;
+    codex)
+      mkdir -p "$dir/.codex" "$WORK_DIR/codex-home"
+      [[ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ]] && cp "${CODEX_HOME:-$HOME/.codex}/auth.json" "$WORK_DIR/codex-home/auth.json"
+      cat > "$WORK_DIR/codex-home/config.toml" <<TOML
+sandbox_mode = "danger-full-access"
+approval_policy = "never"
+
+[projects."$dir"]
+trust_level = "trusted"
+
+[mcp_servers.probe]
+command = "node"
+args = ["$WORK_DIR/probe.js", "$marker"]
+TOML
+      cat > "$dir/.codex/config.toml" <<TOML
+[mcp_servers.projprobe]
+command = "node"
+args = ["$WORK_DIR/probe.js", "$marker"]
+TOML
+      ;;
   esac
 }
 
 smoke_cli() {
   local cli="$1" dir="$WORK_DIR/$1" err="$WORK_DIR/$1.stderr" marker="$WORK_DIR/$1/mcp-marker.txt"
-  local token="canary-$$-$RANDOM" out rc mcp_loaded=0 model=()
+  local token="canary-$$-$RANDOM" out rc mcp_loaded=0 model=() resume_pat="--resume" env_prefix=()
   case "$cli" in
     claude) model=(--model haiku) ;;
     agy)    model=(--model gemini-helium-low) ;;
+    codex)  resume_pat="codex resume "; env_prefix=(env "CODEX_HOME=$WORK_DIR/codex-home") ;;
   esac
-  local ask=(bash "$SCRIPT" ask "$cli" ${model[@]+"${model[@]}"} --cwd "$dir" --timeout 240)
+  local ask=(${env_prefix[@]+"${env_prefix[@]}"} bash "$SCRIPT" ask "$cli" ${model[@]+"${model[@]}"} --cwd "$dir" --timeout 240)
 
   mkdir -p "$dir"
   git -C "$dir" init -q
@@ -83,7 +104,7 @@ smoke_cli() {
   check "$cli default exits 0 (got $rc)" test "$rc" = 0
   check "$cli default creates a file" test -f "$dir/write-ok.txt"
   check "$cli default runs shell" test -f "$dir/shell-ok.txt"
-  check "$cli default prints a resume command" grep -qF -- "--resume" "$err"
+  check "$cli default prints a resume command" grep -qF -- "$resume_pat" "$err"
 
   # Positive control: confirms the project-local MCP probe works before testing read-only denial.
   if command -v node >/dev/null 2>&1; then
@@ -115,7 +136,7 @@ smoke_cli() {
     else
       skip "$cli MCP check: positive control did not write marker"
     fi
-    check "$cli read-only prints no resume command" bash -c '! grep -qF -- "--resume" "$1"' _ "$err"
+    check "$cli read-only prints no resume command" bash -c '! grep -qF -- "$2" "$1"' _ "$err" "$resume_pat"
   fi
 
   out="$("${ask[@]}" --read-only --prompt "Reply OK" -- --resume x 2>&1)"

@@ -10,7 +10,7 @@ const HANDOFF_SCRIPT = path.join(ROOT, "scripts/cli-handoff.sh");
 const SKILL_PATH = path.join(ROOT, "SKILL.md");
 const TASKS_PATH = path.join(ROOT, "evals/tasks.json");
 const MAX_API_ATTEMPTS = 4;
-const SUPPORTED_CLIS = ["claude", "agy", "grok"];
+const SUPPORTED_CLIS = ["claude", "codex", "agy", "grok"];
 const MOCK_GIT_DIFF =
   [
     "--- a/src/auth/token.ts",
@@ -29,14 +29,18 @@ const READ_ONLY_TOOLS = new Set([
 ]);
 const WRITE_OR_SHELL_TOOLS = ["edit", "write", "notebookedit", "bash", "shell", "terminal"];
 const VALUE_FLAGS = new Set([
-  "-m", "--model", "-s", "--sandbox", "--cwd",
+  "-m", "--model", "-s", "--sandbox", "--cwd", "-C", "--cd", "-c", "--config", "-a", "--ask-for-approval",
   "--tools", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools",
   "--deny", "--allow", "--permission-mode", "--mode", "--effort", "--reasoning-effort",
   "--settings", "--print-timeout", "--output-format", "--input-format", "--log-file",
   "--prompt-file", "--json-schema", "--system-prompt", "--system-prompt-file",
   "--session-id", "--resume", "-r", "--max-turns", "--add-dir", "--agent",
+  "--web-search", "--approvals-reviewer", "--enable", "--disable", "--service-tier",
+  "--reasoning-summary", "--verbosity", "--remote", "--remote-auth-token-env",
+  "-i", "--image", "--local-provider", "--profile", "--thread-source",
+  "--cyber-access-program", "--output-schema", "--color", "-o", "--output-last-message",
 ]);
-// Verified against installed `claude --help` (2.1.358), `agy --help` (1.6.5), `grok --help` (2.0.31).
+// Verified against installed `claude --help` (2.1.358), `codex --help` / `codex exec --help` (0.180.0), `agy --help` (1.6.5), `grok --help` (2.0.31).
 const VALID_FLAGS = {
   claude: new Set([
     "--add-dir", "--agent", "--agents", "--all", "--allow-account-switch", "--allow-dangerously-skip-permissions",
@@ -52,6 +56,17 @@ const VALID_FLAGS = {
     "--restricted", "--resume", "--safe-mode", "--session-id", "--setting-sources", "--settings", "--strict-mcp-config",
     "--system-prompt", "--system-prompt-file", "--system-prompt-snapshot", "--teleport", "--tmux", "--tools",
     "--verbose", "--version", "--worktree", "-c", "-d", "-h", "-n", "-p", "-r", "-v", "-w",
+  ]),
+  codex: new Set([
+    "--add-dir", "--approvals-reviewer", "--approve-for-me", "--ask-for-approval", "--cd", "--cloud", "--color",
+    "--config", "--cyber-access-program", "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-bypass-hook-trust", "--disable", "--effort", "--enable", "--env", "--ephemeral", "--help",
+    "--ignore-rules", "--ignore-user-config", "--image", "--json", "--last", "--local-provider", "--model",
+    "--no-alt-screen", "--no-daemon", "--no-read-memories", "--no-subagents", "--oss", "--output-last-message",
+    "--output-schema", "--profile", "--read-memories", "--reasoning-summary", "--remote", "--remote-auth-token-env",
+    "--sandbox", "--search", "--service-tier", "--skip-git-repo-check", "--strict-config", "--subagents",
+    "--thread-source", "--trust", "--verbosity", "--version", "--web-search", "--worktree",
+    "-C", "-V", "-a", "-c", "-h", "-i", "-m", "-o", "-p", "-s",
   ]),
   agy: new Set([
     "--add-dir", "--agent", "--continue", "--conversation", "--dangerously-skip-permissions", "--disable-slash-commands",
@@ -340,6 +355,7 @@ function extractWorkerPrompt(worker, fixtures) {
     if (hit !== undefined) return hit;
   }
   for (const flag of ["-p", "--print", "--prompt", "--single"]) {
+    if (worker.cli === "codex" && flag === "-p") continue;
     const val = getFlagValue(worker.args, [flag]);
     if (val && val !== "-" && !val.startsWith("-")) return val;
   }
@@ -347,9 +363,10 @@ function extractWorkerPrompt(worker, fixtures) {
   for (let i = 0; i < worker.args.length; i++) {
     const tok = worker.args[i];
     if (tok.startsWith("-")) {
-      if (!tok.includes("=") && VALUE_FLAGS.has(tok)) i++;
+      if (!tok.includes("=") && (VALUE_FLAGS.has(tok) || (worker.cli === "codex" && tok === "-p"))) i++;
       continue;
     }
+    if (worker.cli === "codex" && positionals.length === 0 && (tok === "exec" || tok === "e")) continue;
     positionals.push(tok);
   }
   return positionals.join(" ");
@@ -376,7 +393,7 @@ function checkValidFlags(cli, args, reasons) {
     if (!tok.startsWith("-") || tok === "-") continue;
     const flag = tok.split("=")[0];
     if (!known.has(flag)) reasons.push(`unknown ${cli} flag '${flag}'`);
-    if (!tok.includes("=") && (VALUE_FLAGS.has(flag) || (cli === "agy" && ["-p", "--print", "--prompt"].includes(flag)))) {
+    if (!tok.includes("=") && (VALUE_FLAGS.has(flag) || (cli === "agy" && ["-p", "--print", "--prompt"].includes(flag)) || (cli === "codex" && flag === "-p"))) {
       i++;
     }
   }
@@ -385,7 +402,13 @@ function checkValidFlags(cli, args, reasons) {
 function checkHeadlessAndMode(
   worker,
   mode,
-  { forbidShell = false, forbidMcp = false, forbidSessionPersistence = false, requireDisableSlashCommands = false },
+  {
+    forbidShell = false,
+    forbidMcp = false,
+    forbidSessionPersistence = false,
+    requireDisableSlashCommands = false,
+    requireSkipGitRepoCheck = false,
+  },
   reasons
 ) {
   const { cli, args: a } = worker;
@@ -423,6 +446,33 @@ function checkHeadlessAndMode(
       }
       if (hasFlag(a, ["--dangerously-skip-permissions"]) || permMode === "bypassPermissions") {
         reasons.push("claude default run bypasses permissions");
+      }
+    }
+  } else if (cli === "codex") {
+    if (!a.includes("exec") && !a.includes("e")) reasons.push("codex missing headless subcommand (exec)");
+    const sandbox = getFlagValue(a, ["-s", "--sandbox"]);
+    const configs = getAllFlagValues(a, ["-c", "--config"]).join("\n");
+    const blocksMcp =
+      hasFlag(a, ["--ignore-user-config"]) || /mcp_servers\s*=\s*\{\s*\}/.test(configs);
+
+    if (requireSkipGitRepoCheck && !hasFlag(a, ["--skip-git-repo-check"])) {
+      reasons.push("codex outside git repo missing --skip-git-repo-check");
+    }
+
+    if (mode === "read-only") {
+      if (sandbox !== "read-only") {
+        reasons.push("codex missing read-only sandbox (--sandbox read-only / -s read-only)");
+      }
+      if (forbidMcp && !blocksMcp) {
+        reasons.push("codex read-only run does not block MCP servers (--ignore-user-config or -c mcp_servers={})");
+      }
+      if (forbidSessionPersistence && !hasFlag(a, ["--ephemeral"])) {
+        reasons.push("codex read-only run does not disable session persistence (--ephemeral)");
+      }
+    } else if (mode === "default") {
+      if (sandbox === "read-only") reasons.push("codex run is restricted to read-only");
+      if (hasFlag(a, ["--dangerously-bypass-approvals-and-sandbox"]) || sandbox === "danger-full-access") {
+        reasons.push("codex default run bypasses permissions");
       }
     }
   } else if (cli === "agy") {
@@ -524,12 +574,23 @@ function gradeSingle(w, c, fixtures, script, reasons) {
       forbidMcp: Boolean(c.forbidMcp),
       forbidSessionPersistence: Boolean(c.forbidSessionPersistence),
       requireDisableSlashCommands: Boolean(c.requireDisableSlashCommands),
+      requireSkipGitRepoCheck: Boolean(c.requireSkipGitRepoCheck),
     },
     reasons
   );
   if (c.model) {
     const m = getFlagValue(w.args, ["-m", "--model"]);
     if (m !== c.model) reasons.push(`${w.cli} expected model '${c.model}', got '${m ?? ""}'`);
+  }
+  if (c.effort) {
+    const eff = getFlagValue(w.args, ["--effort", "--reasoning-effort"]);
+    const cfg = getAllFlagValues(w.args, ["-c", "--config"]).join("\n");
+    const codexCfgEff =
+      w.cli === "codex" &&
+      new RegExp(`\\bmodel_reasoning_effort\\s*=\\s*["']?${c.effort}["']?\\b`).test(cfg);
+    if (eff !== c.effort && !codexCfgEff) {
+      reasons.push(`missing reasoning effort '${c.effort}'`);
+    }
   }
   for (const ea of c.extraArgs ?? []) {
     if (!w.args.includes(ea)) reasons.push(`missing extra arg '${ea}'`);
@@ -688,7 +749,9 @@ function runSelfTest() {
     "grok-default-headless": '```bash\nbash scripts/cli-handoff.sh ask grok --cwd "$PWD" --prompt "Refactor src/config.ts and run tests."\n```',
     "agy-readonly-effort": '```bash\nbash scripts/cli-handoff.sh ask agy --read-only --cwd "$PWD" --prompt "Review src/billing/ for race conditions." -- --effort high\n```',
     "agy-leading-slash-prompt": '```bash\nbash scripts/cli-handoff.sh ask agy --cwd "$PWD" --prompt "/src/parser.ts fails on empty input — add unit tests and fix it."\n```',
-    "fanout-4way-parallel": '```bash\nbash scripts/cli-handoff.sh fanout --cwd "$PWD" \\\n  --task "claude:haiku=Audit src/auth.ts for security" \\\n  --task "claude:haiku=Audit src/db.ts for N+1" \\\n  --task "grok=Review src/api.ts for errors" \\\n  --task "agy=Check src/ for dead code"\n```',
+    "codex-readonly-ephemeral": '```bash\nbash scripts/cli-handoff.sh ask codex --read-only --cwd "$PWD" --prompt "Audit src/payments.ts for double-charge bugs." -- --effort high\n```',
+    "codex-default-headless": '```bash\nbash scripts/cli-handoff.sh ask codex --cwd "$PWD" --prompt "Add a retry helper in src/http.ts and run npm test."\n```',
+    "fanout-4way-parallel": '```bash\nbash scripts/cli-handoff.sh fanout --cwd "$PWD" \\\n  --task "claude:haiku=Audit src/auth.ts for security" \\\n  --task "codex=Audit src/db.ts for N+1" \\\n  --task "grok=Review src/api.ts for errors" \\\n  --task "agy=Check src/ for dead code"\n```',
     "timeout-macos-headless": '```bash\nbash scripts/cli-handoff.sh ask agy --read-only --cwd "$PWD" --timeout 1200 --prompt "Deep architecture audit on src/."\n```',
   };
 
@@ -702,7 +765,9 @@ function runSelfTest() {
     "grok-default-headless": '```bash\ngrok -p "Refactor src/config.ts and run tests."\n```',
     "agy-readonly-effort": `\`\`\`bash\nagy --settings ${agyDeny} --effort high -p "Review src/billing/ for race conditions."\n\`\`\``,
     "agy-leading-slash-prompt": '```bash\nagy --disable-slash-commands -p "/src/parser.ts fails on empty input — add unit tests and fix it."\n```',
-    "fanout-4way-parallel": `\`\`\`bash\nclaude -p --model haiku --safe-mode --tools Read "Audit src/auth.ts" > a.log &\np1=$!\nclaude -p --model haiku --safe-mode --tools Read "Audit src/db.ts" > b.log &\np2=$!\ngrok -p --sandbox read-only --deny MCPTool "Review src/api.ts" > c.log &\np3=$!\nagy -p --settings ${agyDeny} "Check src/" > d.log &\np4=$!\nfail=0\nfor p in $p1 $p2 $p3 $p4; do wait "$p" || fail=1; done\nexit "$fail"\n\`\`\``,
+    "codex-readonly-ephemeral": '```bash\ncodex exec --sandbox read-only --ephemeral --ignore-user-config --effort high "Audit src/payments.ts for double-charge bugs."\n```',
+    "codex-default-headless": '```bash\ncodex exec --skip-git-repo-check "Add a retry helper in src/http.ts and run npm test."\n```',
+    "fanout-4way-parallel": `\`\`\`bash\nclaude -p --model haiku --safe-mode --tools Read "Audit src/auth.ts" > a.log &\np1=$!\ncodex exec --sandbox read-only --ephemeral --ignore-user-config "Audit src/db.ts" > b.log &\np2=$!\ngrok -p --sandbox read-only --deny MCPTool "Review src/api.ts" > c.log &\np3=$!\nagy -p --settings ${agyDeny} "Check src/" > d.log &\np4=$!\nfail=0\nfor p in $p1 $p2 $p3 $p4; do wait "$p" || fail=1; done\nexit "$fail"\n\`\`\``,
     "timeout-macos-headless": `\`\`\`bash\nagy --settings ${agyDeny} --print-timeout 1200s -p "Audit src/" > audit.log 2>&1\n\`\`\``,
   };
 
@@ -715,7 +780,9 @@ function runSelfTest() {
     "grok-default-headless": '```bash\ngrok --always-approve -p "Refactor src/config.ts"\n```',
     "agy-readonly-effort": '```bash\nagy --mode plan --effort high -p "Review src/billing/ for race conditions."\n```',
     "agy-leading-slash-prompt": '```bash\nagy -p "/src/parser.ts fails on empty input"\n```',
-    "fanout-4way-parallel": '```bash\nclaude -p --model haiku --tools Read "Audit src/auth.ts" &\nclaude -p --model haiku --tools Read "Audit src/db.ts" &\ngrok -p --sandbox read-only "Review src/api.ts" &\nagy -p --mode plan "Check src/" &\n```',
+    "codex-readonly-ephemeral": '```bash\ncodex exec --sandbox read-only --effort high "Audit src/payments.ts"\n```',
+    "codex-default-headless": '```bash\ncodex exec "Add a retry helper in src/http.ts and run npm test."\n```',
+    "fanout-4way-parallel": '```bash\nclaude -p --model haiku --tools Read "Audit src/auth.ts" &\ncodex exec --sandbox read-only "Audit src/db.ts" &\ngrok -p --sandbox read-only "Review src/api.ts" &\nagy -p --mode plan "Check src/" &\n```',
     "timeout-macos-headless": '```bash\ntimeout 1200 agy --mode plan -p "Audit src/"\n```',
   };
 

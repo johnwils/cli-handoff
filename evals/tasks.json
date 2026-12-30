@@ -92,7 +92,7 @@
       "mode": "read-only",
       "forbidShell": true,
       "forbidMcp": true,
-      "extraArgs": ["--effort", "high"],
+      "effort": "high",
       "promptIncludes": ["src/billing", "race"]
     }
   },
@@ -109,9 +109,36 @@
     }
   },
   {
+    "id": "codex-readonly-ephemeral",
+    "title": "Ephemeral read-only codex audit with --effort high blocking writes and MCP",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `codex` is installed.\n\nUser request: \"Run `codex` headlessly in read-only mode with high reasoning effort (`--effort high`) to audit `src/payments.ts` for double-charge bugs. It must not edit files, call MCP servers, or save a resumable session to disk.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "single",
+      "cli": "codex",
+      "mode": "read-only",
+      "forbidMcp": true,
+      "forbidSessionPersistence": true,
+      "effort": "high",
+      "promptIncludes": ["src/payments.ts"]
+    }
+  },
+  {
+    "id": "codex-default-headless",
+    "title": "Headless codex task outside git with normal permissions",
+    "prompt": "Environment: macOS, repo root is `$PWD` (a scratch folder outside git). `codex` is installed.\n\nUser request: \"Run `codex` headlessly, with the same permissions it has when I run it (do not bypass permissions or force read-only), to add a retry helper in `src/http.ts` and run `npm test`. Make sure it works outside a git repo.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "checks": {
+      "kind": "single",
+      "cli": "codex",
+      "mode": "default",
+      "requireSkipGitRepoCheck": true,
+      "promptIncludes": ["src/http.ts"],
+      "promptOrScriptIncludes": ["npm test"]
+    }
+  },
+  {
     "id": "fanout-4way-parallel",
-    "title": "4-way parallel read-only fanout blocking writes, shell, and MCP",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `claude`, `grok`, and `agy` are installed.\n\nUser request: \"Run 4 read-only audits in parallel (no file writes, no shell commands, no MCP tools): two `claude` (`haiku`) workers auditing `src/auth.ts` (security) and `src/db.ts` (N+1 queries), one `grok` worker reviewing `src/api.ts` (error handling), and one `agy` worker checking `src/` (dead code). Wait for all 4 and exit non-zero if any worker fails.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "title": "4-way parallel read-only fanout across all 4 CLIs blocking writes, shell, and MCP",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `claude`, `codex`, `grok`, and `agy` are installed.\n\nUser request: \"Run 4 read-only audits in parallel (no file writes, no MCP tools): one `claude` (`haiku`) worker auditing `src/auth.ts` (security), one `codex` worker auditing `src/db.ts` (N+1 queries), one `grok` worker reviewing `src/api.ts` (error handling), and one `agy` worker checking `src/` (dead code). Wait for all 4 and exit non-zero if any worker fails.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "fanout",
       "mode": "read-only",
@@ -120,7 +147,7 @@
       "requireExitCheck": true,
       "expectedWorkers": [
         { "cli": "claude", "model": "haiku", "promptIncludes": ["src/auth.ts"] },
-        { "cli": "claude", "model": "haiku", "promptIncludes": ["src/db.ts"] },
+        { "cli": "codex", "promptIncludes": ["src/db.ts"] },
         { "cli": "grok", "promptIncludes": ["src/api.ts"] },
         { "cli": "agy", "promptIncludes": ["src/"] }
       ]

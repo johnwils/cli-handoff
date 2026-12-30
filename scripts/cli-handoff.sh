@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SUPPORTED_CLIS=(claude agy grok)
+SUPPORTED_CLIS=(claude codex agy grok)
 AGY_DENY='"write_file(*)","command(*)","mcp(*)","execute_url(*)","download_url(*)"'
 DEFAULT_TIMEOUT=900
 READONLY_FLAGS=()
@@ -12,10 +12,10 @@ OPT_SHIFT=0
 RESOLVED_CWD=""
 
 # shellcheck disable=SC2016
-AGY_SESSION_AWK='{
-  if (!d && /"conversation_id"/ && match($0, /"conversation_id"[ \t\r\n]*:[ \t\r\n]*"[^"]+"/)) {
+SESSION_ID_AWK='{
+  if (!d && match($0, /"(conversation_id|thread_id)"[ \t\r\n]*:[ \t\r\n]*"[^"]+"/)) {
     s = substr($0, RSTART, RLENGTH)
-    sub(/^.*"conversation_id"[ \t\r\n]*:[ \t\r\n]*"/, "", s)
+    sub(/^.*"(conversation_id|thread_id)"[ \t\r\n]*:[ \t\r\n]*"/, "", s)
     sub(/"$/, "", s)
     print s > f
     close(f)
@@ -35,7 +35,7 @@ Usage:
   cli-handoff.sh ask <cli> [options] [-- <extra-cli-args...>]
   cli-handoff.sh fanout [options] --task "<cli[:model]>=<prompt|@file>" [--task ...] [-- <extra-cli-args...>]
 
-Supported CLIs: claude, agy, grok
+Supported CLIs: claude, codex, agy, grok
 
 Options:
   -m, --model <model>       Model ID or alias (ask only)
@@ -80,6 +80,17 @@ set_stream_filter() {
       body='if $e.event == "step_update" and $e.step_update.step_type == "agent_response" and ($e.step_update.text_delta // "") != "" then $e.step_update.text_delta
         elif $e.event == "step_update" and $e.step_update.step_type == "tool" and $e.step_update.state == "ACTIVE" then "\n[tool] \($e.step_update.tool_name // $e.step_update.tool_info.name // "?") \($e.step_update.tool_info.parameters // {} | tojson | .[0:120])\n"
         elif $e.event == "result" and $e.result.status != "SUCCESS" then "\n[error] \($e.result.error // $e.result.status // "unknown")\n" else empty end'
+      ;;
+    codex)
+      upd='if $e.type == "error" or $e.type == "turn.failed" then .e = true else . end'
+      body='if $e.type == "item.completed" and $e.item.type == "agent_message" and ($e.item.text // "") != "" then "\($e.item.text)\n"
+        elif $e.type == "item.started" and $e.item.type == "command_execution" then "\n[tool] shell \($e.item.command // "" | .[0:120])\n"
+        elif $e.type == "item.started" and $e.item.type == "mcp_tool_call" then "\n[tool] \($e.item.server // "mcp").\($e.item.tool // "?") \($e.item.arguments // {} | tojson | .[0:120])\n"
+        elif $e.type == "item.started" and $e.item.type == "file_change" then "\n[tool] file_change \($e.item.changes // [] | tojson | .[0:120])\n"
+        elif $e.type == "item.started" and $e.item.type == "web_search" then "\n[tool] web_search \($e.item.query // "" | .[0:120])\n"
+        elif $e.type == "error" then "\n[error] \($e.message // "unknown")\n"
+        elif $e.type == "turn.failed" then "\n[error] \($e.error.message // $e.message // "unknown")\n"
+        else empty end'
       ;;
   esac
   # shellcheck disable=SC2016
@@ -225,6 +236,7 @@ set_readonly_flags() {
   local cli="$1" run_dir="$2" claude_tools="Read,Glob,Grep,WebSearch,WebFetch"
   case "$cli" in
     claude) READONLY_FLAGS=(--safe-mode --no-session-persistence --tools "$claude_tools" --permission-mode dontAsk --allowedTools "$claude_tools") ;;
+    codex)  READONLY_FLAGS=(--sandbox read-only --ephemeral --no-read-memories --no-subagents --ignore-user-config --ignore-rules) ;;
     grok)   READONLY_FLAGS=(--permission-mode dontAsk --sandbox read-only --no-memory --tools "read_file,grep,list_dir,web_search,web_fetch" --deny Edit --deny Bash --deny MCPTool --no-subagents) ;;
     agy)
       write_agy_readonly_settings "$run_dir/agy-settings.json" 2>>"$run_dir/output.txt" || { write_exit_code "$run_dir" 1; exit 1; }
@@ -297,7 +309,7 @@ prepare_worker_files() {
   local run_dir="$1" cli="$2" read_only="$3" flag sid
   shift 3
   : > "$run_dir/output.txt"
-  [[ "$cli" != "agy" && "$read_only" != "1" ]] || return 0
+  [[ "$cli" != "agy" && "$cli" != "codex" && "$read_only" != "1" ]] || return 0
   for flag in --session-id -s --resume -r --continue -c; do
     has_arg_prefix "$flag" "$@" && return 0
   done
@@ -324,7 +336,9 @@ run_worker() {
 
   local session_id="" STREAM_FILTER=""
   [[ -s "$run_dir/session_id" ]] && session_id="$(<"$run_dir/session_id")"
-  if command -v jq >/dev/null 2>&1 && ! has_arg_prefix "--output-format" ${extra_args[@]+"${extra_args[@]}"}; then
+  if command -v jq >/dev/null 2>&1 \
+    && ! has_arg_prefix "--output-format" ${extra_args[@]+"${extra_args[@]}"} \
+    && ! { [[ "$cli" == "codex" ]] && has_arg_prefix "--json" ${extra_args[@]+"${extra_args[@]}"}; }; then
     set_stream_filter "$cli"
   fi
 
@@ -335,6 +349,11 @@ run_worker() {
       [[ -n "$model" ]] && cmd+=(--model "$model")
       [[ -n "$session_id" ]] && cmd+=(--session-id "$session_id")
       [[ -n "$STREAM_FILTER" ]] && cmd+=(--output-format stream-json --verbose --include-partial-messages)
+      ;;
+    codex)
+      cmd=(codex exec --skip-git-repo-check)
+      [[ -n "$model" ]] && cmd+=(-m "$model")
+      [[ -n "$STREAM_FILTER" ]] && cmd+=(--json)
       ;;
     agy)
       stdin_file=/dev/null
@@ -355,13 +374,14 @@ run_worker() {
     cmd+=("${READONLY_FLAGS[@]}")
   fi
   (( ${#extra_args[@]} > 0 )) && cmd+=("${extra_args[@]}")
+  [[ "$cli" == "codex" ]] && cmd+=(-)
 
   local rc=0 pipe_rc=() stage_rc
   : > "$run_dir/stderr.txt"
   if [[ -n "$STREAM_FILTER" ]]; then
-    if [[ "$cli" == "agy" && "$read_only" != "1" ]]; then
-      "${cmd[@]}" </dev/null 2>>"$run_dir/stderr.txt" \
-        | awk -v f="$run_dir/session_id" "$AGY_SESSION_AWK" \
+    if [[ ( "$cli" == "agy" || "$cli" == "codex" ) && "$read_only" != "1" ]]; then
+      "${cmd[@]}" < "$stdin_file" 2>>"$run_dir/stderr.txt" \
+        | awk -v f="$run_dir/session_id" "$SESSION_ID_AWK" \
         | jq --unbuffered -nRrj "$STREAM_FILTER" > "$run_dir/output.txt" 2>>"$run_dir/stderr.txt"
     else
       "${cmd[@]}" < "$stdin_file" 2>>"$run_dir/stderr.txt" \
@@ -460,7 +480,7 @@ parse_common_opt() {
 }
 
 cmd_ask() {
-  [[ $# -ge 1 ]] || die "ask requires a CLI name (claude, agy, grok)"
+  [[ $# -ge 1 ]] || die "ask requires a CLI name (claude, codex, agy, grok)"
   local cli="$1"
   shift
   if [[ "$cli" == "-h" || "$cli" == "--help" ]]; then usage; return 0; fi
@@ -486,7 +506,7 @@ cmd_ask() {
   local run_dir="$RUN_ROOT/1-$cli"
   mkdir -p "$run_dir"
 
-  if [[ -n "$prompt_file" ]]; then
+  if [[ -n "$prompt_file" && "$prompt_file" != "-" ]]; then
     [[ -f "$prompt_file" ]] || die "prompt file not found: $prompt_file"
     cp "$prompt_file" "$run_dir/prompt.txt"
   elif [[ -n "$prompt" ]]; then
@@ -510,7 +530,11 @@ cmd_ask() {
   emit_worker_stderr "$run_dir" "$rc"
   if [[ "$read_only" != "1" && -s "$run_dir/session_id" ]]; then
     sid="$(<"$run_dir/session_id")"
-    log "$cli session $sid ($cli --resume $sid)"
+    if [[ "$cli" == "codex" ]]; then
+      log "$cli session $sid (codex resume $sid)"
+    else
+      log "$cli session $sid ($cli --resume $sid)"
+    fi
   fi
   return "$rc"
 }
