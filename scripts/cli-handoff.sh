@@ -10,13 +10,17 @@ OPT_SHIFT=0
 RESOLVED_CWD=""
 
 # shellcheck disable=SC2016
-GROK_JQ_FILTER='inputs as $l | (try ($l | fromjson) catch null) as $e
-| if ($e|type) != "object" then $l + "\n"
-  elif $e.type == "text" then ($e.data // "")
-  elif $e.type == "tool_call" then "\n[tool] \($e.title // $e.toolName // "?") \($e.rawInput // {} | tojson | .[0:120])\n"
-  elif $e.type == "error" then "\n[error] \($e.message // $e.error // "unknown")\n"
-  elif $e.type == "end" then "\n"
-  else empty end'
+GROK_JQ_FILTER='foreach (inputs, null) as $l (false;
+  . or ($l != null and ((try ($l | fromjson | .type == "error") catch false)));
+  if $l == null then (if . then ("" | halt_error(42)) else empty end)
+  else (try ($l | fromjson) catch null) as $e
+    | if ($e|type) != "object" then $l + "\n"
+      elif $e.type == "text" then ($e.data // "")
+      elif $e.type == "tool_call" then "\n[tool] \($e.title // $e.toolName // "?") \($e.rawInput // {} | tojson | .[0:120])\n"
+      elif $e.type == "error" then "\n[error] \($e.message // $e.error // "unknown")\n"
+      elif $e.type == "end" then "\n"
+      else empty end
+  end)'
 # shellcheck disable=SC2016
 CLAUDE_JQ_FILTER='foreach (inputs, null) as $l ({d:false, e:false};
   if $l == null then .
@@ -38,13 +42,17 @@ CLAUDE_JQ_FILTER='foreach (inputs, null) as $l ({d:false, e:false};
       else empty end
   end)'
 # shellcheck disable=SC2016
-AGY_JQ_FILTER='inputs as $l | (try ($l | fromjson) catch null) as $e
-| if ($e|type) != "object" then $l + "\n"
-  elif $e.event == "step_update" and $e.step_update.step_type == "agent_response" and ($e.step_update.text_delta // "") != "" then $e.step_update.text_delta
-  elif $e.event == "step_update" and $e.step_update.step_type == "tool" and $e.step_update.state == "ACTIVE" then
-    "\n[tool] \($e.step_update.tool_name // $e.step_update.tool_info.name // "?") \($e.step_update.tool_info.parameters // {} | tojson | .[0:120])\n"
-  elif $e.event == "result" and (($e.result.status // "") != "SUCCESS") then "\n[error] \($e.result.error // $e.result.status // "unknown")\n"
-  else empty end'
+AGY_JQ_FILTER='foreach (inputs, null) as $l (false;
+  . or ($l != null and ((try ($l | fromjson | .event == "result" and .result.status != "SUCCESS") catch false)));
+  if $l == null then (if . then ("" | halt_error(42)) else empty end)
+  else (try ($l | fromjson) catch null) as $e
+    | if ($e|type) != "object" then $l + "\n"
+      elif $e.event == "step_update" and $e.step_update.step_type == "agent_response" and ($e.step_update.text_delta // "") != "" then $e.step_update.text_delta
+      elif $e.event == "step_update" and $e.step_update.step_type == "tool" and $e.step_update.state == "ACTIVE" then
+        "\n[tool] \($e.step_update.tool_name // $e.step_update.tool_info.name // "?") \($e.step_update.tool_info.parameters // {} | tojson | .[0:120])\n"
+      elif $e.event == "result" and $e.result.status != "SUCCESS" then "\n[error] \($e.result.error // $e.result.status // "unknown")\n"
+      else empty end
+  end)'
 # shellcheck disable=SC2016
 AGY_SESSION_AWK='{
   if (!d && /"conversation_id"/ && match($0, /"conversation_id"[ \t\r\n]*:[ \t\r\n]*"[^"]+"/)) {
@@ -142,10 +150,33 @@ signal_worker() {
   fi
 }
 
+# Once a worker is reaped its PID can be reused, so forget it.
+forget_worker() {
+  WORKER_PIDS[$1]=""
+  WORKER_PGIDS[$1]=""
+}
+
+reap_worker() {
+  local idx="$1"
+  local run_dir="$2"
+  local pid="${WORKER_PIDS[$idx]}"
+  local pgid="${WORKER_PGIDS[$idx]}"
+  [[ -n "$pid" ]] || return 0
+  wait "$pid" 2>/dev/null || true
+  # A failed worker can leave processes in its group. A live group cannot have been reused.
+  if [[ -n "$pgid" && "$(cat "$run_dir/exit_code" 2>/dev/null)" != "0" ]] && kill -0 -- "-$pgid" 2>/dev/null; then
+    kill -KILL -- "-$pgid" 2>/dev/null || true
+  fi
+  forget_worker "$idx"
+}
+
 kill_worker_indices() {
-  local indices=("$@")
-  (( ${#indices[@]} > 0 )) || return 0
+  local indices=()
   local idx pid pgid alive
+  for idx in "$@"; do
+    [[ -z "${WORKER_PIDS[$idx]}" ]] || indices+=("$idx")
+  done
+  (( ${#indices[@]} > 0 )) || return 0
 
   for idx in "${indices[@]}"; do
     pid="${WORKER_PIDS[$idx]}"
@@ -172,6 +203,7 @@ kill_worker_indices() {
     pgid="${WORKER_PGIDS[$idx]}"
     signal_worker KILL "$pid" "$pgid"
     wait "$pid" 2>/dev/null || true
+    forget_worker "$idx"
   done
 }
 
@@ -306,8 +338,9 @@ write_exit_code() {
 
 current_depth() {
   local depth="${CLI_HANDOFF_DEPTH:-0}"
-  [[ "$depth" =~ ^[0-9]+$ ]] || depth=1
-  printf '%s' "$depth"
+  [[ "$depth" =~ ^[0-9]{1,9}$ ]] || depth=1
+  # Base 10: a leading zero would otherwise be read as octal, and 08 would fail open.
+  printf '%s' "$((10#$depth))"
 }
 
 check_recursion_guard() {
@@ -463,22 +496,24 @@ run_worker() {
 
   local rc=0
   local pipe_rc=()
+  local stage_rc
+  : > "$run_dir/stderr.txt"
   if [[ -n "$stream_filter" ]]; then
     if [[ "$cli" == "agy" ]]; then
-      "${cmd[@]}" </dev/null 2>"$run_dir/stderr.txt" \
+      "${cmd[@]}" </dev/null 2>>"$run_dir/stderr.txt" \
         | awk -v f="$run_dir/session_id" "$AGY_SESSION_AWK" \
-        | jq --unbuffered -nRrj "$stream_filter" > "$run_dir/output.txt"
+        | jq --unbuffered -nRrj "$stream_filter" > "$run_dir/output.txt" 2>>"$run_dir/stderr.txt"
       pipe_rc=("${PIPESTATUS[@]}")
-      rc="${pipe_rc[0]}"
     else
-      "${cmd[@]}" < "$run_dir/prompt.txt" 2>"$run_dir/stderr.txt" \
-        | jq --unbuffered -nRrj "$stream_filter" > "$run_dir/output.txt"
+      "${cmd[@]}" < "$run_dir/prompt.txt" 2>>"$run_dir/stderr.txt" \
+        | jq --unbuffered -nRrj "$stream_filter" > "$run_dir/output.txt" 2>>"$run_dir/stderr.txt"
       pipe_rc=("${PIPESTATUS[@]}")
-      rc="${pipe_rc[0]}"
-      if [[ "$rc" == "0" && "${pipe_rc[1]:-0}" == "42" ]]; then
-        rc=1
-      fi
     fi
+    rc="${pipe_rc[0]}"
+    # A filter crash, or an error event it reported (exit 42), fails a worker that exited 0.
+    for stage_rc in "${pipe_rc[@]}"; do
+      [[ "$rc" != "0" || "$stage_rc" == "0" ]] || rc=1
+    done
     if [[ "$rc" != "0" && -s "$run_dir/stderr.txt" ]]; then
       cat "$run_dir/stderr.txt" >> "$run_dir/output.txt"
     fi
@@ -526,18 +561,14 @@ wait_for_runs() {
   while true; do
     all_done=1
     for i in "${!run_dirs[@]}"; do
-      if [[ -f "${run_dirs[$i]}/exit_code" ]]; then
-        wait "${WORKER_PIDS[$i]}" 2>/dev/null || true
-        continue
-      fi
-      if pid_running "${WORKER_PIDS[$i]}"; then
-        all_done=0
-      else
-        wait "${WORKER_PIDS[$i]}" 2>/dev/null || true
-        if [[ ! -f "${run_dirs[$i]}/exit_code" ]]; then
-          write_exit_code "${run_dirs[$i]}" 1
+      if [[ ! -f "${run_dirs[$i]}/exit_code" ]]; then
+        if pid_running "${WORKER_PIDS[$i]}"; then
+          all_done=0
+          continue
         fi
+        [[ -f "${run_dirs[$i]}/exit_code" ]] || write_exit_code "${run_dirs[$i]}" 1
       fi
+      reap_worker "$i" "${run_dirs[$i]}"
     done
 
     if [[ "$all_done" == "1" ]]; then
@@ -593,6 +624,11 @@ cmd_ask() {
   [[ $# -ge 1 ]] || die "ask requires a CLI name (claude, codex, agy, grok)"
   local cli="$1"
   shift
+
+  if [[ "$cli" == "-h" || "$cli" == "--help" ]]; then
+    usage
+    return 0
+  fi
 
   is_supported_cli "$cli" || die "unsupported CLI '$cli'. Supported: ${SUPPORTED_CLIS[*]}"
   command -v "$cli" >/dev/null 2>&1 || die "CLI '$cli' is not installed or not on PATH"
@@ -756,7 +792,8 @@ cmd_fanout() {
   done
   log "running ${#tasks[@]} tasks"
 
-  wait_for_runs "$timeout" "${run_dirs[@]}" || true
+  local timed_out_rc=0
+  wait_for_runs "$timeout" "${run_dirs[@]}" || timed_out_rc=$?
 
   local overall_rc=0
   local rc
@@ -772,6 +809,7 @@ cmd_fanout() {
     log_session "${run_dirs[$i]}" "${clis[$i]}"
   done
 
+  [[ "$timed_out_rc" == "0" ]] || return "$timed_out_rc"
   return "$overall_rc"
 }
 

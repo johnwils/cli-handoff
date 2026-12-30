@@ -86,6 +86,15 @@ if [[ "\$payload" == *"__PARTIAL__"* ]]; then
   echo TIMEOUT-STDERR >&2
   sleep 10
 fi
+if [[ "\$payload" == *"__GROK_ERROR__"* ]]; then
+  printf '%s\n' '{"type":"text","data":"partial "}' '{"type":"error","message":"model overloaded"}' '{"type":"end"}'
+fi
+if [[ "\$payload" == *"__AGY_ERROR__"* ]]; then
+  printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"quota exhausted"}}'
+fi
+if [[ "\$payload" == *"__AGY_BAD_EVENT__"* ]]; then
+  printf '%s\n' '{"event":"step_update","step_update":"boom"}'
+fi
 if [[ "\$payload" == *"__SLEEP__"* ]]; then
   sleep 10
 fi
@@ -608,6 +617,59 @@ assert_contains "CLAUDE_CODE_EFFORT_LEVEL unset with --effort high" "$out" "CLAU
 
 out="$(CLAUDE_CODE_EFFORT_LEVEL=low bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "override effort eq" -- --effort=max 2>/dev/null)"
 assert_contains "CLAUDE_CODE_EFFORT_LEVEL unset with --effort=max" "$out" "CLAUDE_CODE_EFFORT_LEVEL=unset"
+
+# A leading zero in CLI_HANDOFF_DEPTH must not fail open
+for depth in 08 09; do
+  set +e
+  err="$(CLI_HANDOFF_DEPTH=$depth bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "nested" 2>&1)"
+  rc=$?
+  set -e
+  assert_eq "CLI_HANDOFF_DEPTH=$depth blocks ask" "1" "$rc"
+  assert_contains "CLI_HANDOFF_DEPTH=$depth gives the guard error" "$err" "refusing nested"
+done
+
+# Reaped workers are never signalled (an exported kill function logs every call)
+kill_log="$WORK_DIR/kill.log"
+: > "$kill_log"
+set +e
+(
+  export KILL_LOG="$kill_log"
+  # shellcheck disable=SC2329
+  kill() { printf '%s\n' "$*" >> "$KILL_LOG"; builtin kill "$@"; }
+  export -f kill
+  bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --prompt "__FAIL__" >/dev/null 2>&1
+)
+set -e
+assert_eq "cleanup sends no signal to a reaped worker" "" "$(grep -v '^-0 ' "$kill_log" || true)"
+
+# Error events and filter crashes fail the run
+if [[ "$HAVE_JQ" == "1" ]]; then
+  for case_spec in "grok:__GROK_ERROR__:[error] model overloaded" "agy:__AGY_ERROR__:[error] quota exhausted" "agy:__AGY_BAD_EVENT__:Cannot index"; do
+    IFS=: read -r cli marker needle <<< "$case_spec"
+    reset_runs
+    set +e
+    out="$(bash "$SCRIPT" ask "$cli" --cwd "$WORK_DIR" --prompt "$marker" 2>/dev/null)"
+    rc=$?
+    set -e
+    assert_eq "$cli $marker exits non-zero" "yes" "$([[ "$rc" != "0" ]] && echo yes || echo no)"
+    assert_contains "$cli $marker reports the cause" "$out" "$needle"
+    assert_eq "$cli $marker keeps run root" "1" "$(count_runs)"
+  done
+fi
+
+# fanout reports 124 when any worker timed out
+set +e
+bash "$SCRIPT" fanout --cwd "$WORK_DIR" --timeout 1 --task "claude=ok" --task "grok=__SLEEP__" >/dev/null 2>&1
+rc=$?
+set -e
+assert_eq "fanout timeout returns 124" "124" "$rc"
+
+set +e
+out="$(bash "$SCRIPT" ask --help 2>&1)"
+rc=$?
+set -e
+assert_eq "ask --help exits 0" "0" "$rc"
+assert_contains "ask --help prints usage" "$out" "Usage:"
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
