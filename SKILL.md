@@ -40,7 +40,7 @@ bash "<skill-dir>/scripts/cli-handoff.sh" ask agy --read-only --cwd "$PWD" --tim
 
 - Pass `--model` for a specific model, `--read-only` for reviews and audits, `--timeout <seconds>` (default `900`) and `-- <args...>` for provider flags.
 - Headless runs cannot prompt for approval. If your config blocks a needed edit or command, pass the provider flag (`-- --permission-mode auto` for `claude`/`grok`, `-- --sandbox workspace-write --approve-for-me` for `codex`, `-- --dangerously-skip-permissions` for `agy`) only with user approval.
-- For multiline prompts or diffs, pipe stdin (`<<'EOF'`) or pass `--prompt-file`:
+- For multiline prompts or diffs, pipe stdin (`<<'EOF'`) or pass `--prompt-file` (`--prompt-file -` reads stdin). `agy` passes prompts via argv and rejects oversized prompts. Reference files on disk or use `claude`, `codex` or `grok` for huge diffs:
 
 ```bash
 { printf 'Review this diff:\n\n'; git diff; } | bash "<skill-dir>/scripts/cli-handoff.sh" ask grok --read-only --cwd "$PWD"
@@ -67,13 +67,13 @@ bash "<skill-dir>/scripts/cli-handoff.sh" fanout --cwd "$PWD" \
   --task "agy=Find dead code in src/"
 ```
 
-Use `cli[:model]=@/path/to/prompt.txt` for multiline task prompts.
+Use `cli[:model]=@/path/to/prompt.txt` for multiline task prompts (any prompt starting with `@` is read as a file path).
 
 ## Rules
 
 - Always call `scripts/cli-handoff.sh` instead of raw CLI commands so `--read-only`, timeouts and cleanup stay consistent.
 - Pass `--read-only` unless the user asks for edits, shell commands or test runs.
-- Set the calling tool's timeout above `--timeout` (default `900`s), or run in the background. `INT`, `TERM` and `HUP` kill worker process trees.
+- Set the calling tool's timeout above `--timeout` (default `900`s), or run in the background. Stop runs with `INT`, `TERM` or `HUP` so traps kill worker process trees (`SIGKILL` on `cli-handoff.sh` or a `setsid`-detached child can leave orphans).
 - Failed, timed-out (exit `124`) and interrupted runs keep their run dir (`run kept: <dir>` on stderr, with `CLI_HANDOFF_DIR` setting the root). Successful runs delete it. Never report non-zero exits as complete.
 - Resume default sessions with the command printed on stderr (`<cli> --resume <id>`, or `codex resume <id>`). Resuming `codex` or `agy` requires `jq`. Passing a session flag to `claude` or `grok` skips auto session IDs.
 - With `jq`, output is clean text and `[tool]` lines, and stream errors fail the run. Without `jq`, with `--output-format` after `--`, or with `--json` on `codex`, output is raw with stderr merged and stream error checks are off.
@@ -86,8 +86,8 @@ Use `cli[:model]=@/path/to/prompt.txt` for multiline task prompts.
 
 - `claude`: `--safe-mode`, `--no-session-persistence`, `--permission-mode dontAsk` and only `Read,Glob,Grep,WebSearch,WebFetch`.
 - `codex`: `--sandbox read-only`, `--ephemeral`, `--no-read-memories`, `--no-subagents`, `--ignore-user-config` and `--ignore-rules`.
-- `grok`: `--permission-mode dontAsk`, `--sandbox read-only`, `--no-memory`, `--no-subagents`, deny rules for `Edit`, `Bash` and `MCPTool`, and only `read_file,grep,list_dir,web_search,web_fetch`.
-- `agy`: `--settings` denies `write_file(*)`, `command(*)`, `mcp(*)`, `execute_url(*)` and `download_url(*)`. With `jq`, the script keeps your `permissions.deny` rules.
-- Only `--effort` can follow `--`. The script prints no resume command. `claude` and `codex` do not save the session. If you resume a `grok` or `agy` read-only session by hand, these limits do not apply.
-- Web search and fetch stay on. Do not run a worker where secrets sit next to untrusted text.
+- `grok`: `--permission-mode dontAsk`, `--sandbox read-only`, `--no-memory`, `--no-subagents`, `--disallowed-tools FetchMcpResource`, deny rules for `Edit`, `Bash` and `MCPTool`, and `--tools read_file,grep,list_dir,web_search,web_fetch` (Grok still exposes `glob` and tool discovery, and omits `web_fetch` when disabled in config).
+- `agy`: `--settings` denies `write_file(*)`, `command(*)`, `mcp(*)`, `execute_url(*)` and `download_url(*)`. With `jq`, the script keeps your `permissions.deny` rules. Upstream `agy` deny rules do not block MCP resource tools (`list_resources`, `read_resource`), `invoke_subagent` (including `Workspace: "branch"` git worktrees) or `schedule`, so do not run `agy --read-only` on untrusted repos.
+- Only `--effort` with a non-flag value can follow `--`. The script prints no resume command. `claude` and `codex` do not save the session. If you resume a `grok` or `agy` read-only session by hand, these limits do not apply.
+- Read tools can read files outside `--cwd` and through symlinks. Web search stays on (and `WebFetch` on `claude`). Do not run a worker where secrets sit next to untrusted text.
 - `claude`, `grok` and `agy` have no shell (pipe `git diff` into the prompt). `codex` runs read-only commands inside its sandbox and blocks writes. Leave out `--read-only` if the worker must edit files or run write commands.

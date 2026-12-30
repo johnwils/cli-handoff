@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Calls real CLIs and spends tokens. Usage: bash tests/smoke.sh [claude|codex|agy|grok ...]
+# Note: default grok runs in throwaway temp folders may append the folder to ~/.grok/trusted_folders.toml.
 set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -10,7 +11,9 @@ CLIS=(claude codex agy grok)
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cli-handoff-smoke.XXXXXX")"
 WORK_DIR="$(cd "$WORK_DIR" && pwd -P)"
 export CLI_HANDOFF_DIR="$WORK_DIR/runs"
-trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
+trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 PASS=0; FAIL=0; SKIP=0
 pass() { PASS=$((PASS + 1)); printf 'PASS: %s\n' "$1"; }

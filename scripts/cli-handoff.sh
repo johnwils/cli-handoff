@@ -45,7 +45,7 @@ Options:
                             only --effort may follow --). Default: CLI's own permissions
       --allow-nested        Allow nested calls from a spawned worker
   -p, --prompt <text>       Prompt text, or pipe stdin (ask only)
-      --prompt-file <path>  Read prompt from a file (ask only)
+      --prompt-file <path>  Read prompt from a file or - for stdin (ask only)
       --task <spec>         Task for fanout: cli[:model]=prompt or cli[:model]=@file
   -h, --help                Show this help
 
@@ -64,7 +64,7 @@ set_stream_filter() {
       upd='if $e.type == "error" then .e = true else . end'
       body='if $e.type == "text" then ($e.data // "")
         elif $e.type == "tool_call" then "\n[tool] \($e.title // $e.toolName // "?") \($e.rawInput // {} | tojson | .[0:120])\n"
-        elif $e.type == "error" then "\n[error] \($e.message // $e.error // "unknown")\n"
+        elif $e.type == "error" then "\n[error] \(($e.message | ne) // ($e.error | ne) // "unknown")\n"
         elif $e.type == "end" then "\n" else empty end'
       ;;
     claude)
@@ -72,14 +72,14 @@ set_stream_filter() {
         elif $e.type == "result" and $e.is_error == true then .e = true else . end'
       body='if $e.type == "stream_event" and $e.event.type == "content_block_delta" and $e.event.delta.type == "text_delta" then ($e.event.delta.text // "")
         elif $e.type == "assistant" then (($e.message.content // [])[] | select(.type == "tool_use") | "\n[tool] \(.name // "?") \(.input // {} | tojson | .[0:120])\n")
-        elif $e.type == "result" and $e.is_error == true then "\n[error] \($e.result // (($e.errors // []) | if length > 0 then join("; ") else null end) // "unknown")\n"
+        elif $e.type == "result" and $e.is_error == true then "\n[error] \(($e.result | ne) // (($e.errors // []) | if length > 0 then join("; ") else null end | ne) // "unknown")\n"
         elif $e.type == "result" then (if .d then "\n" else ($e.result // "") + "\n" end) else empty end'
       ;;
     agy)
       upd='if $e.event == "result" and $e.result.status != "SUCCESS" then .e = true else . end'
       body='if $e.event == "step_update" and $e.step_update.step_type == "agent_response" and ($e.step_update.text_delta // "") != "" then $e.step_update.text_delta
-        elif $e.event == "step_update" and $e.step_update.step_type == "tool" and $e.step_update.state == "ACTIVE" then "\n[tool] \($e.step_update.tool_name // $e.step_update.tool_info.name // "?") \($e.step_update.tool_info.parameters // {} | tojson | .[0:120])\n"
-        elif $e.event == "result" and $e.result.status != "SUCCESS" then "\n[error] \($e.result.error // $e.result.status // "unknown")\n" else empty end'
+        elif $e.event == "step_update" and ($e.step_update.step_type == "tool" or $e.step_update.step_type == "subagent") and $e.step_update.state == "ACTIVE" then "\n[tool] \($e.step_update.tool_name // $e.step_update.tool_info.name // "?") \($e.step_update.tool_info.parameters // $e.step_update.subagent_info // {} | tojson | .[0:120])\n"
+        elif $e.event == "result" and $e.result.status != "SUCCESS" then "\n[error] \(($e.result.error | ne) // ($e.result.status | ne) // "unknown")\n" else empty end'
       ;;
     codex)
       upd='if $e.type == "error" or $e.type == "turn.failed" then .e = true else . end'
@@ -88,13 +88,13 @@ set_stream_filter() {
         elif $e.type == "item.started" and $e.item.type == "mcp_tool_call" then "\n[tool] \($e.item.server // "mcp").\($e.item.tool // "?") \($e.item.arguments // {} | tojson | .[0:120])\n"
         elif $e.type == "item.started" and $e.item.type == "file_change" then "\n[tool] file_change \($e.item.changes // [] | tojson | .[0:120])\n"
         elif $e.type == "item.started" and $e.item.type == "web_search" then "\n[tool] web_search \($e.item.query // "" | .[0:120])\n"
-        elif $e.type == "error" then "\n[error] \($e.message // "unknown")\n"
-        elif $e.type == "turn.failed" then "\n[error] \($e.error.message // $e.message // "unknown")\n"
+        elif $e.type == "error" then "\n[error] \(($e.message | ne) // "unknown")\n"
+        elif $e.type == "turn.failed" then "\n[error] \(($e.error.message | ne) // ($e.message | ne) // "unknown")\n"
         else empty end'
       ;;
   esac
   # shellcheck disable=SC2016
-  STREAM_FILTER='foreach ((inputs | [., (try fromjson catch null)]), null) as $x ({d:false, e:false}; if $x == null or ($x[1] | type) != "object" then . else ($x[1] as $e | '"$upd"') end; if $x == null then (if .e then ("" | halt_error(42)) else empty end) elif ($x[1] | type) != "object" then $x[0] + "\n" else ($x[1] as $e | '"$body"') end)'
+  STREAM_FILTER='def ne: if type == "string" and length > 0 then . else null end; foreach ((inputs | [., (try fromjson catch null)]), null) as $x ({d:false, e:false}; if $x == null or ($x[1] | type) != "object" then . else ($x[1] as $e | '"$upd"') end; if $x == null then (if .e then ("" | halt_error(42)) else empty end) elif ($x[1] | type) != "object" then $x[0] + "\n" else ($x[1] as $e | '"$body"') end)'
 }
 
 pid_running() {
@@ -126,12 +126,16 @@ signal_worker() {
 }
 
 reap_worker() {
-  local idx="$1" run_dir="$2" pid="${WORKER_PIDS[$1]}" pgid="${WORKER_PGIDS[$1]}" code=""
+  local idx="$1" pid="${WORKER_PIDS[$1]}" pgid="${WORKER_PGIDS[$1]}"
   [[ -n "$pid" ]] || return 0
   wait "$pid" 2>/dev/null || true
-  read -r code 2>/dev/null < "$run_dir/exit_code" || true
-  # A failed worker can leave processes in its group; a live group cannot have been reused.
-  if [[ -n "$pgid" && "$code" != "0" ]] && kill -0 -- "-$pgid" 2>/dev/null; then
+  # Any worker (even on exit 0) can leave background processes in its group; a live group cannot have been reused.
+  if [[ -n "$pgid" ]] && kill -0 -- "-$pgid" 2>/dev/null; then
+    kill -TERM -- "-$pgid" 2>/dev/null || true
+    for _ in 1 2 3; do
+      kill -0 -- "-$pgid" 2>/dev/null || break
+      sleep 0.1
+    done
     kill -KILL -- "-$pgid" 2>/dev/null || true
   fi
   WORKER_PIDS[idx]=""
@@ -219,6 +223,12 @@ require_cli() {
 }
 
 cmd_detect() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help) usage; return 0 ;;
+      *) die "unknown option for detect: $1" ;;
+    esac
+  done
   local tool tool_path found=0
   for tool in "${SUPPORTED_CLIS[@]}"; do
     if tool_path="$(command -v "$tool" 2>/dev/null)"; then
@@ -237,7 +247,7 @@ set_readonly_flags() {
   case "$cli" in
     claude) READONLY_FLAGS=(--safe-mode --no-session-persistence --tools "$claude_tools" --permission-mode dontAsk --allowedTools "$claude_tools") ;;
     codex)  READONLY_FLAGS=(--sandbox read-only --ephemeral --no-read-memories --no-subagents --ignore-user-config --ignore-rules) ;;
-    grok)   READONLY_FLAGS=(--permission-mode dontAsk --sandbox read-only --no-memory --tools "read_file,grep,list_dir,web_search,web_fetch" --deny Edit --deny Bash --deny MCPTool --no-subagents) ;;
+    grok)   READONLY_FLAGS=(--permission-mode dontAsk --sandbox read-only --no-memory --tools "read_file,grep,list_dir,web_search,web_fetch" --disallowed-tools FetchMcpResource --deny Edit --deny Bash --deny MCPTool --no-subagents) ;;
     agy)
       write_agy_readonly_settings "$run_dir/agy-settings.json" 2>>"$run_dir/output.txt" || { write_exit_code "$run_dir" 1; exit 1; }
       READONLY_FLAGS=(--settings "$run_dir/agy-settings.json")
@@ -246,11 +256,16 @@ set_readonly_flags() {
 }
 
 check_readonly_args() {
+  local val
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --effort=?*) shift ;;
+      --effort=*)
+        val="${1#--effort=}"
+        [[ -n "$val" && "$val" != -* ]] || die "--effort requires a non-flag value"
+        shift
+        ;;
       --effort)
-        [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "--effort requires a value"
+        [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "--effort requires a non-flag value"
         shift 2
         ;;
       *) die "--read-only allows only --effort after --, got: $1" ;;
@@ -303,6 +318,22 @@ prepare_common_run() {
   [[ -d "$1" ]] || die "working directory does not exist: $1"
   [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "timeout must be a positive integer: $2"
   RESOLVED_CWD="$(cd "$1" && pwd)"
+}
+
+read_prompt_file() {
+  local src="$1" dest="$2" kind="$3"
+  [[ -r "$src" && ! -d "$src" ]] || die "$kind not found: $src"
+  cat "$src" > "$dest"
+}
+
+check_prompt_ready() {
+  local file="$1" cli="$2" label="${3:-}" bytes limit
+  LC_ALL=C grep -q '[^[:space:]]' "$file" || die "${label:+task }prompt is empty${label:+ for $label}"
+  [[ "$cli" == "agy" ]] || return 0
+  limit=524288
+  [[ "$(uname -s)" == "Linux" ]] && limit=120000
+  bytes="$(wc -c < "$file" | tr -d ' ')"
+  (( bytes <= limit )) || die "agy prompt (${bytes} bytes) exceeds safe argv limit (${limit} bytes); reference files on disk or use claude, codex, or grok"
 }
 
 prepare_worker_files() {
@@ -433,9 +464,12 @@ wait_for_runs() {
           all_done=0
           continue
         fi
-        [[ -f "${run_dirs[$i]}/exit_code" ]] || write_exit_code "${run_dirs[$i]}" 1
+        if [[ ! -f "${run_dirs[$i]}/exit_code" ]]; then
+          [[ -s "${run_dirs[$i]}/stderr.txt" ]] && cat "${run_dirs[$i]}/stderr.txt" >> "${run_dirs[$i]}/output.txt"
+          write_exit_code "${run_dirs[$i]}" 1
+        fi
       fi
-      reap_worker "$i" "${run_dirs[$i]}"
+      reap_worker "$i"
     done
 
     [[ "$all_done" == "1" ]] && return 0
@@ -486,17 +520,18 @@ cmd_ask() {
   if [[ "$cli" == "-h" || "$cli" == "--help" ]]; then usage; return 0; fi
   require_cli "$cli"
 
-  local model="" cwd="$PWD" timeout="$DEFAULT_TIMEOUT" read_only=0 allow_nested=0 prompt="" prompt_file="" extra_args=()
+  local model="" cwd="$PWD" timeout="$DEFAULT_TIMEOUT" read_only=0 allow_nested=0 prompt="" prompt_set=0 prompt_file="" prompt_file_set=0 extra_args=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -m|--model)     [[ $# -ge 2 ]] || die "$1 requires a value"; model="$2"; shift 2 ;;
-      -p|--prompt)    [[ $# -ge 2 ]] || die "$1 requires a value"; prompt="$2"; shift 2 ;;
-      --prompt-file)  [[ $# -ge 2 ]] || die "$1 requires a value"; prompt_file="$2"; shift 2 ;;
+      -p|--prompt)    [[ $# -ge 2 ]] || die "$1 requires a value"; prompt="$2"; prompt_set=1; shift 2 ;;
+      --prompt-file)  [[ $# -ge 2 ]] || die "$1 requires a value"; prompt_file="$2"; prompt_file_set=1; shift 2 ;;
       --)             shift; extra_args=("$@"); break ;;
       *)              parse_common_opt "$@" || die "unknown option for ask: $1"; shift "$OPT_SHIFT" ;;
     esac
   done
 
+  [[ "$prompt_set" != "1" || "$prompt_file_set" != "1" ]] || die "cannot combine --prompt and --prompt-file"
   check_recursion_guard "$allow_nested"
   [[ "$read_only" != "1" ]] || check_readonly_args ${extra_args[@]+"${extra_args[@]}"}
   prepare_common_run "$cwd" "$timeout"
@@ -506,17 +541,20 @@ cmd_ask() {
   local run_dir="$RUN_ROOT/1-$cli"
   mkdir -p "$run_dir"
 
-  if [[ -n "$prompt_file" && "$prompt_file" != "-" ]]; then
-    [[ -f "$prompt_file" ]] || die "prompt file not found: $prompt_file"
-    cp "$prompt_file" "$run_dir/prompt.txt"
-  elif [[ -n "$prompt" ]]; then
+  if [[ "$prompt_file_set" == "1" ]]; then
+    if [[ "$prompt_file" == "-" ]]; then
+      cat > "$run_dir/prompt.txt"
+    else
+      read_prompt_file "$prompt_file" "$run_dir/prompt.txt" "prompt file"
+    fi
+  elif [[ "$prompt_set" == "1" ]]; then
     printf '%s' "$prompt" > "$run_dir/prompt.txt"
   elif [[ ! -t 0 ]]; then
     cat > "$run_dir/prompt.txt"
   else
     die "provide a prompt via --prompt, --prompt-file, or stdin"
   fi
-  [[ -s "$run_dir/prompt.txt" ]] || die "prompt is empty"
+  check_prompt_ready "$run_dir/prompt.txt" "$cli"
 
   prepare_worker_files "$run_dir" "$cli" "$read_only" ${extra_args[@]+"${extra_args[@]}"}
   spawn_worker "$run_dir" "$cli" "$model" "$cwd" "$read_only" ${extra_args[@]+"${extra_args[@]}"}
@@ -576,12 +614,11 @@ cmd_fanout() {
     mkdir -p "$run_dir"
     if [[ "$rhs" == @* ]]; then
       file_path="${rhs#@}"
-      [[ -f "$file_path" ]] || die "task prompt file not found: $file_path"
-      cp "$file_path" "$run_dir/prompt.txt"
+      read_prompt_file "$file_path" "$run_dir/prompt.txt" "task prompt file"
     else
       printf '%s' "$rhs" > "$run_dir/prompt.txt"
     fi
-    [[ -s "$run_dir/prompt.txt" ]] || die "task prompt is empty for $lhs"
+    check_prompt_ready "$run_dir/prompt.txt" "$cli" "$lhs"
 
     prepare_worker_files "$run_dir" "$cli" "$read_only" ${extra_args[@]+"${extra_args[@]}"}
     labels+=("$cli${model:+ ($model)}")

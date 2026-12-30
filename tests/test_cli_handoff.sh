@@ -45,6 +45,19 @@ if [[ "\$payload" == *"__TOUCH__"* ]]; then
   printf '%s\n' "\$\$" > "\$touch_target"
   sleep 10
 fi
+if [[ "\$payload" == *"__ORPHAN_EXIT0__"* ]]; then
+  orphan_target="\${payload#*__ORPHAN_EXIT0__}"; orphan_target="\${orphan_target%%[[:space:]]*}"
+  sleep 30 </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "\$!" > "\$orphan_target"
+  printf '%s\n' '{"type":"text","data":"ok-orphan"}' '{"type":"end"}'
+  exit 0
+fi
+if [[ "\$payload" == *"__STDERR_SLEEP__"* ]]; then
+  touch_target="\${payload#*__STDERR_SLEEP__}"; touch_target="\${touch_target%%[[:space:]]*}"
+  echo "STDERR-BEFORE-SIGKILL" >&2
+  printf '%s\n' "\$\$" > "\$touch_target"
+  sleep 30
+fi
 if [[ "\$payload" == *"__STREAM__"* ]]; then
   printf '%s\n' '{"type":"text","data":"Hello "}' '{"type":"text","data":"stream"}' '{"type":"tool_call","title":"read_file","rawInput":{"path":"a.txt"}}' '{"type":"end"}'
   echo WARN-GROK >&2
@@ -58,8 +71,12 @@ if [[ "\$payload" == *"__CLAUDE_IS_ERROR__"* ]]; then
   echo WARN-CLAUDE-ERR >&2
   exit 0
 fi
+if [[ "\$payload" == *"__CLAUDE_EMPTY_ERR__"* ]]; then
+  printf '%s\n' '{"type":"result","is_error":true,"result":"","errors":["quota exhausted"]}'
+  exit 0
+fi
 if [[ "\$payload" == *"__AGY_STREAM__"* ]]; then
-  printf '%s\n' '{"event":"init","conversation_id":"conv-test-123"}' '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"a.txt"}}}}' '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"Agy "}}' '{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","text_delta":"live\n"}}' '{"event":"result","result":{"status":"SUCCESS"}}'
+  printf '%s\n' '{"event":"init","conversation_id":"conv-test-123"}' '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"a.txt"}}}}' '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent","subagent_info":{"subagents":[{"role":"Checker"}]}}}' '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"Agy "}}' '{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","text_delta":"live\n"}}' '{"event":"result","result":{"status":"SUCCESS"}}'
   echo WARN-AGY >&2
 fi
 if [[ "\$payload" == *"__CODEX_STREAM__"* ]]; then
@@ -150,6 +167,16 @@ for cli in claude codex agy grok; do
   assert_contains "detect finds $cli" "$out" "$cli	installed"
 done
 
+rc=0
+out="$(bash "$SCRIPT" detect --help 2>&1)" || rc=$?
+assert_eq "detect --help exits 0" "0" "$rc"
+assert_contains "detect --help prints usage" "$out" "Usage:"
+
+rc=0
+err="$(bash "$SCRIPT" detect --bogus 2>&1)" || rc=$?
+assert_eq "detect rejects unknown option" "1" "$rc"
+assert_contains "detect unknown option error" "$err" "unknown option for detect"
+
 EMPTY_BIN="$WORK_DIR/empty-bin"
 mkdir -p "$EMPTY_BIN"
 rc=0
@@ -210,7 +237,7 @@ assert_not_contains "claude read-only prints no resume command" "$(cat "$WORK_DI
 
 out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --read-only --prompt "inspect" 2>"$WORK_DIR/ro-err")"
 assert_eq "grok read-only flags" \
-  $'-p\n--permission-mode\ndontAsk\n--sandbox\nread-only\n--no-memory\n--tools\nread_file,grep,list_dir,web_search,web_fetch\n--deny\nEdit\n--deny\nBash\n--deny\nMCPTool\n--no-subagents' \
+  $'-p\n--permission-mode\ndontAsk\n--sandbox\nread-only\n--no-memory\n--tools\nread_file,grep,list_dir,web_search,web_fetch\n--disallowed-tools\nFetchMcpResource\n--deny\nEdit\n--deny\nBash\n--deny\nMCPTool\n--no-subagents' \
   "$(stable_args "$out" grok)"
 assert_not_contains "grok read-only prints no resume command" "$(cat "$WORK_DIR/ro-err")" "--resume"
 
@@ -236,7 +263,7 @@ assert_not_contains "agy read-only prints no resume command" "$(cat "$WORK_DIR/r
 out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --read-only --prompt "x" -- --effort=high 2>/dev/null)"
 assert_contains "read-only allows --effort=value" "$out" "=--effort=high"
 
-for bad in "--resume x" "--permission-mode auto" "--effort high --dangerously-skip-permissions" "--effort" "--effort --resume"; do
+for bad in "--resume x" "--permission-mode auto" "--effort high --dangerously-skip-permissions" "--effort" "--effort --resume" "--effort=--dangerously-skip-permissions" "--effort="; do
   reset_runs
   rc=0
   # shellcheck disable=SC2086
@@ -291,6 +318,29 @@ assert_contains "multiline prompt preserves quotes and vars" "$out" 'Line 2 with
 out="$(printf 'from dash stdin' | bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt-file - 2>/dev/null)"
 assert_contains "--prompt-file - reads stdin" "$out" "STDIN=from dash stdin"
 
+reset_runs
+rc=0
+err="$(printf 'FROM_STDIN' | bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "" 2>&1)" || rc=$?
+assert_eq "empty --prompt with piped stdin fails" "1" "$rc"
+assert_contains "empty --prompt error message" "$err" "prompt is empty"
+assert_eq "empty --prompt leaves no run root" "0" "$(count_runs)"
+
+reset_runs
+rc=0
+err="$(printf '   \n\t  \n' | bash "$SCRIPT" ask claude --cwd "$WORK_DIR" 2>&1)" || rc=$?
+assert_eq "whitespace-only stdin fails" "1" "$rc"
+assert_contains "whitespace-only error message" "$err" "prompt is empty"
+assert_eq "whitespace-only leaves no run root" "0" "$(count_runs)"
+
+reset_runs
+rc=0
+err="$(printf 'STDIN' | bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "FLAG" --prompt-file - 2>&1)" || rc=$?
+assert_eq "combining --prompt and --prompt-file fails" "1" "$rc"
+assert_contains "combining prompt sources error" "$err" "cannot combine"
+
+out="$(bash -c 'bash "$1" ask claude --cwd "$2" --prompt-file <(printf "from-procsub")' _ "$SCRIPT" "$WORK_DIR" 2>/dev/null)"
+assert_contains "--prompt-file accepts process substitution" "$out" "STDIN=from-procsub"
+
 for stdin_cli in claude codex grok; do
   trailing_file="$WORK_DIR/trailing-${stdin_cli}.txt"
   printf 'hello\n\n' > "$trailing_file"
@@ -302,6 +352,15 @@ large_prompt="$WORK_DIR/large-prompt.txt"
 head -c 262144 /dev/zero | tr '\0' 'a' > "$large_prompt"
 out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt-file "$large_prompt" 2>/dev/null)"
 assert_contains "large 256KB prompt succeeds via stdin" "$out" "STDIN_LEN=262144"
+
+oversized_agy="$WORK_DIR/oversized-agy.txt"
+head -c 524289 /dev/zero | tr '\0' 'a' > "$oversized_agy"
+reset_runs
+rc=0
+err="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt-file "$oversized_agy" 2>&1)" || rc=$?
+assert_eq "oversized agy prompt fails before exec" "1" "$rc"
+assert_contains "oversized agy prompt names argv limit" "$err" "exceeds safe argv limit"
+assert_eq "oversized agy prompt leaves no run root" "0" "$(count_runs)"
 
 # Streaming with jq
 if [[ "$HAVE_JQ" == "1" ]]; then
@@ -335,6 +394,7 @@ if [[ "$HAVE_JQ" == "1" ]]; then
 
   out="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "__AGY_STREAM__" 2>"$err_file")"
   assert_contains "agy stderr prints resume command" "$(cat "$err_file")" "agy session conv-test-123 (agy --resume conv-test-123)"
+  assert_contains "agy stream renders subagent step" "$out" "[tool] invoke_subagent"
 
   out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "__CODEX_STREAM__" 2>"$err_file")"
   assert_contains "codex stderr prints resume command" "$(cat "$err_file")" "codex session 01a2c4cf-test-7772-b986-e80de38a7abb (codex resume 01a2c4cf-test-7772-b986-e80de38a7abb)"
@@ -361,6 +421,7 @@ if [[ "$HAVE_JQ" == "1" ]]; then
 
   for case_spec in \
     "claude:__CLAUDE_IS_ERROR__:[error] Prompt is too long:WARN-CLAUDE-ERR" \
+    "claude:__CLAUDE_EMPTY_ERR__:[error] quota exhausted:" \
     "grok:__GROK_ERROR__:[error] model overloaded:" \
     "codex:__CODEX_ERROR__:[error] model not found:" \
     "agy:__AGY_ERROR__:[error] quota exhausted:" \
@@ -407,8 +468,19 @@ assert_contains "fanout is read-only for agy" "$out" '"download_url(*)"'
 assert_not_contains "fanout prints no resume command" "$(cat "$err_file")" "--resume"
 assert_not_contains "fanout prints no codex resume command" "$(cat "$err_file")" "codex resume"
 
-out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --read-only --task "claude=r1" 2>/dev/null)"
+out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --read-only --task "claude=a=b=c" 2>/dev/null)"
 assert_contains "fanout accepts --read-only flag" "$out" "=--safe-mode"
+assert_contains "fanout preserves = inside task prompt" "$out" "STDIN=a=b=c"
+
+out="$(bash -c 'bash "$1" fanout --cwd "$2" --task "claude=@"<(printf "fanout-procsub")' _ "$SCRIPT" "$WORK_DIR" 2>/dev/null)"
+assert_contains "fanout accepts @process-substitution" "$out" "STDIN=fanout-procsub"
+
+reset_runs
+rc=0
+err="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "claude=   " 2>&1)" || rc=$?
+assert_eq "fanout rejects whitespace-only task" "1" "$rc"
+assert_contains "fanout whitespace-only message" "$err" "task prompt is empty for claude"
+assert_eq "fanout whitespace-only cleans run root" "0" "$(count_runs)"
 
 rc=0
 out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "claude=ok" --task "grok=__FAIL__" 2>/dev/null)" || rc=$?
@@ -508,6 +580,51 @@ assert_true "INT kills fanout worker 1" wait_for_pid_exit "$wp1"
 assert_true "INT kills fanout grandchild 1" wait_for_pid_exit "$gcp1"
 assert_true "INT kills fanout worker 2" wait_for_pid_exit "$wp2"
 assert_true "INT kills fanout grandchild 2" wait_for_pid_exit "$gcp2"
+
+# HUP (129) kills worker + grandchild and keeps run root
+reset_runs
+gc_hup="$WORK_DIR/gc-hup"
+bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --timeout 60 --prompt "__GRANDCHILD__$gc_hup" >/dev/null 2>&1 &
+relay_pid=$!
+wait_for_files "$gc_hup"
+assert_true "HUP test: worker started" test -s "$gc_hup"
+read -r wp gcp < "$gc_hup"
+kill -HUP "$relay_pid"
+rc=0; wait "$relay_pid" || rc=$?
+assert_eq "HUP exits 129" "129" "$rc"
+assert_eq "HUP keeps run root" "1" "$(count_runs)"
+assert_true "HUP kills worker pid" wait_for_pid_exit "$wp"
+assert_true "HUP kills grandchild pid" wait_for_pid_exit "$gcp"
+
+# Worker exiting 0 with leftover same-group background child still cleans up the orphan
+reset_runs
+orphan_file="$WORK_DIR/orphan-exit0"
+rc=0
+out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --timeout 10 --prompt "__ORPHAN_EXIT0__$orphan_file" 2>/dev/null)" || rc=$?
+assert_eq "orphan-on-exit0 returns 0" "0" "$rc"
+assert_true "orphan-on-exit0 recorded child pid" test -s "$orphan_file"
+if [[ -s "$orphan_file" ]]; then
+  read -r opid < "$orphan_file"
+  assert_true "orphan-on-exit0 kills leftover same-group child" wait_for_pid_exit "$opid"
+fi
+
+# External SIGKILL of worker subshell surfaces stderr.txt and exits 1
+reset_runs
+k9_file="$WORK_DIR/k9-worker"
+k9_out="$WORK_DIR/k9.out"
+bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --timeout 30 --prompt "__STDERR_SLEEP__$k9_file" >"$k9_out" 2>/dev/null &
+relay_pid=$!
+wait_for_files "$k9_file"
+assert_true "SIGKILL subshell test: worker started" test -s "$k9_file"
+subshell_pid="$(ps -eo pid=,ppid= | awk -v p="$relay_pid" '$2 == p { print $1; exit }')"
+kill -9 "$subshell_pid" 2>/dev/null || true
+rc=0; wait "$relay_pid" || rc=$?
+assert_eq "SIGKILL of worker subshell exits 1" "1" "$rc"
+assert_contains "SIGKILL of worker subshell surfaces stderr.txt" "$(cat "$k9_out")" "STDERR-BEFORE-SIGKILL"
+if [[ -s "$k9_file" ]]; then
+  read -r k9_child < "$k9_file"
+  assert_true "SIGKILL of worker subshell cleans worker group" wait_for_pid_exit "$k9_child"
+fi
 
 # Relative --cwd, relative CLI_HANDOFF_DIR, and empty extra_args
 mkdir -p "$WORK_DIR/relsub" "$WORK_DIR/relruns"
