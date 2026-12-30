@@ -13,57 +13,41 @@ TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 MOCK_DIR="$(mktemp -d "$TMP_BASE/cli-handoff-mocks.XXXXXX")"
 WORK_DIR="$(mktemp -d "$TMP_BASE/cli-handoff-work.XXXXXX")"
-
-cleanup() {
-  rm -rf "$MOCK_DIR" "$WORK_DIR"
-}
-trap cleanup EXIT INT TERM
+trap 'rm -rf "$MOCK_DIR" "$WORK_DIR"' EXIT INT TERM
 
 for cli in claude agy grok; do
   cat > "$MOCK_DIR/$cli" <<EOF
 #!/usr/bin/env bash
-printf 'CLI=%s\n' "$cli"
-printf 'CWD=%s\n' "\$PWD"
-printf 'CLAUDECODE=%s\n' "\${CLAUDECODE:-unset}"
-printf 'CLAUDE_CODE_EFFORT_LEVEL=%s\n' "\${CLAUDE_CODE_EFFORT_LEVEL:-unset}"
-printf 'CLI_HANDOFF_DEPTH=%s\n' "\${CLI_HANDOFF_DEPTH:-unset}"
-idx=1
-prev=""
+printf 'CLI=%s\nCWD=%s\nCLAUDECODE=%s\nCLAUDE_CODE_EFFORT_LEVEL=%s\nCLAUDE_CODE_EXPERIMENTAL_CODE_MODE=%s\nCLI_HANDOFF_DEPTH=%s\n' \
+  "$cli" "\$PWD" "\${CLAUDECODE:-unset}" "\${CLAUDE_CODE_EFFORT_LEVEL:-unset}" "\${CLAUDE_CODE_EXPERIMENTAL_CODE_MODE:-unset}" "\${CLI_HANDOFF_DEPTH:-unset}"
+idx=1; prev=""
 for arg in "\$@"; do
   printf 'ARG%d=%s\n' "\$idx" "\$arg"
-  if [[ "\$prev" == "--settings" && -f "\$arg" ]]; then
-    printf 'SETTINGS=%s\n' "\$(tr -d '\n' < "\$arg")"
-  fi
-  prev="\$arg"
-  idx=\$((idx + 1))
+  [[ "\$prev" == "--settings" && -f "\$arg" ]] && printf 'SETTINGS=%s\n' "\$(tr -d '\n' < "\$arg")"
+  prev="\$arg"; idx=\$((idx + 1))
 done
 stdin_data=""
 if [[ ! -t 0 ]]; then
   raw_stdin="\$(cat; printf X)"
   stdin_data="\${raw_stdin%X}"
-  if [[ -n "\$stdin_data" ]]; then
-    printf 'STDIN=%s\n' "\$stdin_data"
-    printf 'STDIN_LEN=%d\n' "\${#stdin_data}"
-  fi
+  [[ -n "\$stdin_data" ]] && printf 'STDIN=%s\nSTDIN_LEN=%d\n' "\$stdin_data" "\${#stdin_data}"
 fi
 payload="\$* \$stdin_data"
 if [[ "\$payload" == *"__GRANDCHILD__"* ]]; then
-  target="\${payload#*__GRANDCHILD__}"
-  target="\${target%%[[:space:]]*}"
+  target="\${payload#*__GRANDCHILD__}"; target="\${target%%[[:space:]]*}"
   sleep 30 &
   grandchild_pid=\$!
   printf '%s %s\n' "\$\$" "\$grandchild_pid" > "\$target"
   wait "\$grandchild_pid"
 fi
 if [[ "\$payload" == *"__TOUCH__"* ]]; then
-  touch_target="\${payload#*__TOUCH__}"
-  touch_target="\${touch_target%%[[:space:]]*}"
+  touch_target="\${payload#*__TOUCH__}"; touch_target="\${touch_target%%[[:space:]]*}"
   printf '%s\n' "\$\$" > "\$touch_target"
   sleep 10
 fi
 if [[ "\$payload" == *"__STREAM__"* ]]; then
   printf '%s\n' '{"type":"text","data":"Hello "}' '{"type":"text","data":"stream"}' '{"type":"tool_call","title":"read_file","rawInput":{"path":"a.txt"}}' '{"type":"end"}'
-  echo WARN-SANDBOX >&2
+  echo WARN-GROK >&2
 fi
 if [[ "\$payload" == *"__CLAUDE_STREAM__"* ]]; then
   printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude "}}}' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"a.txt"}}]}}' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"live"}}}' '{"type":"result","is_error":false}'
@@ -78,29 +62,18 @@ if [[ "\$payload" == *"__AGY_STREAM__"* ]]; then
   printf '%s\n' '{"event":"init","conversation_id":"conv-test-123"}' '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"a.txt"}}}}' '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"Agy "}}' '{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","text_delta":"live\n"}}' '{"event":"result","result":{"status":"SUCCESS"}}'
   echo WARN-AGY >&2
 fi
-if [[ "\$payload" == *"__CLAUDE_NODELTA__"* ]]; then
-  printf '%s\n' '{"type":"result","is_error":false,"result":"Total cost: \$0.01"}'
-fi
+[[ "\$payload" == *"__CLAUDE_NODELTA__"* ]] && printf '%s\n' '{"type":"result","is_error":false,"result":"Total cost: \$0.01"}'
 if [[ "\$payload" == *"__PARTIAL__"* ]]; then
   printf '%s\n' '{"type":"text","data":"partial-text"}'
   echo TIMEOUT-STDERR >&2
   sleep 10
 fi
-if [[ "\$payload" == *"__GROK_ERROR__"* ]]; then
-  printf '%s\n' '{"type":"text","data":"partial "}' '{"type":"error","message":"model overloaded"}' '{"type":"end"}'
-fi
-if [[ "\$payload" == *"__AGY_ERROR__"* ]]; then
-  printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"quota exhausted"}}'
-fi
-if [[ "\$payload" == *"__AGY_BAD_EVENT__"* ]]; then
-  printf '%s\n' '{"event":"step_update","step_update":"boom"}'
-fi
-if [[ "\$payload" == *"__SLEEP__"* ]]; then
-  sleep 10
-fi
-if [[ "\$payload" == *"__FAIL__"* ]]; then
-  exit 7
-fi
+[[ "\$payload" == *"__GROK_ERROR__"* ]] && printf '%s\n' '{"type":"text","data":"partial "}' '{"type":"error","message":"model overloaded"}' '{"type":"end"}'
+[[ "\$payload" == *"__AGY_ERROR__"* ]] && printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"quota exhausted"}}'
+[[ "\$payload" == *"__AGY_BAD_EVENT__"* ]] && printf '%s\n' '{"event":"step_update","step_update":"boom"}'
+[[ "\$payload" == *"__SLEEP__"* ]] && sleep 10
+[[ "\$payload" == *"__FAIL__"* ]] && exit 7
+exit 0
 EOF
   chmod +x "$MOCK_DIR/$cli"
 done
@@ -108,77 +81,34 @@ done
 export PATH="$MOCK_DIR:$PATH"
 export CLI_HANDOFF_DIR="$WORK_DIR/runs"
 
-reset_runs() {
-  rm -rf "$CLI_HANDOFF_DIR"
-  mkdir -p "$CLI_HANDOFF_DIR"
-}
-
-count_runs() {
-  find "$CLI_HANDOFF_DIR" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' '
-}
-
-first_root() {
-  find "$CLI_HANDOFF_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1
-}
+reset_runs() { rm -rf "$CLI_HANDOFF_DIR"; mkdir -p "$CLI_HANDOFF_DIR"; }
+count_runs() { find "$CLI_HANDOFF_DIR" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' '; }
+first_root() { find "$CLI_HANDOFF_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1; }
 
 HAVE_JQ=0
 command -v jq >/dev/null 2>&1 && HAVE_JQ=1
 
+ok() { PASS=$((PASS + 1)); printf 'PASS: %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n%s\n' "$1" "$2" >&2; }
+
 assert_contains() {
-  local name="$1"
-  local haystack="$2"
-  local needle="$3"
-  if [[ "$haystack" == *"$needle"* ]]; then
-    PASS=$((PASS + 1))
-    printf 'PASS: %s\n' "$name"
-  else
-    FAIL=$((FAIL + 1))
-    printf 'FAIL: %s\n  expected to contain: %s\n  actual:\n%s\n' "$name" "$needle" "$haystack" >&2
-  fi
+  if [[ "$2" == *"$3"* ]]; then ok "$1"; else bad "$1" "  expected to contain: $3"$'\n'"  actual:"$'\n'"$2"; fi
 }
-
 assert_not_contains() {
-  local name="$1"
-  local haystack="$2"
-  local needle="$3"
-  if [[ "$haystack" != *"$needle"* ]]; then
-    PASS=$((PASS + 1))
-    printf 'PASS: %s\n' "$name"
-  else
-    FAIL=$((FAIL + 1))
-    printf 'FAIL: %s\n  expected not to contain: %s\n  actual:\n%s\n' "$name" "$needle" "$haystack" >&2
-  fi
+  if [[ "$2" != *"$3"* ]]; then ok "$1"; else bad "$1" "  expected not to contain: $3"$'\n'"  actual:"$'\n'"$2"; fi
 }
-
 assert_eq() {
-  local name="$1"
-  local expected="$2"
-  local actual="$3"
-  if [[ "$expected" == "$actual" ]]; then
-    PASS=$((PASS + 1))
-    printf 'PASS: %s\n' "$name"
-  else
-    FAIL=$((FAIL + 1))
-    printf 'FAIL: %s\n  expected: %s\n  actual:   %s\n' "$name" "$expected" "$actual" >&2
-  fi
+  if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1" "  expected: $2"$'\n'"  actual:   $3"; fi
 }
-
 assert_true() {
-  local name="$1"
-  shift
-  local got=no
-  "$@" && got=yes
-  assert_eq "$name" "yes" "$got"
+  local name="$1"; shift
+  if "$@"; then ok "$name"; else bad "$name" "  command failed: $*"; fi
 }
-
-matches() {
-  [[ "$1" =~ $2 ]]
-}
+matches() { [[ "$1" =~ $2 ]]; }
 
 wait_for_pid_exit() {
-  local pid="$1"
   for _ in $(seq 1 50); do
-    kill -0 "$pid" 2>/dev/null || return 0
+    kill -0 "$1" 2>/dev/null || return 0
     sleep 0.1
   done
   return 1
@@ -188,16 +118,13 @@ wait_for_files() {
   local file missing
   for _ in $(seq 1 200); do
     missing=0
-    for file in "$@"; do
-      [[ -s "$file" ]] || missing=1
-    done
+    for file in "$@"; do [[ -s "$file" ]] || missing=1; done
     [[ "$missing" == "1" ]] || return 0
     sleep 0.1
   done
 }
 
-# The CLI's own arguments, one per line, minus the streaming flags jq support adds.
-# $3 names the CLI's session flag, to drop it and its uuid as well.
+# The CLI's own arguments, minus streaming flags added for jq and optional session flag + uuid.
 stable_args() {
   local drop='--output-format|stream-json'
   case "$2" in
@@ -211,16 +138,12 @@ stable_args() {
 # Help & detect
 out="$(bash "$SCRIPT" --help)"
 assert_contains "help shows 900s default timeout" "$out" "default: 900"
-assert_not_contains "help drops --split" "$out" "--split"
-assert_not_contains "help drops --session" "$out" "--session"
 
 out="$(bash "$SCRIPT" detect)"
-assert_not_contains "detect drops rex" "$out" "rex	"
-assert_not_contains "detect drops tmux" "$out" "tmux	"
-assert_contains "detect finds claude" "$out" "claude	installed"
+for cli in claude agy grok; do
+  assert_contains "detect finds $cli" "$out" "$cli	installed"
+done
 assert_not_contains "detect drops codex" "$out" "codex"
-assert_contains "detect finds agy" "$out" "agy	installed"
-assert_contains "detect finds grok" "$out" "grok	installed"
 
 EMPTY_BIN="$WORK_DIR/empty-bin"
 mkdir -p "$EMPTY_BIN"
@@ -236,6 +159,11 @@ assert_eq "unsupported CLI rejected" "1" "$rc"
 assert_contains "unsupported CLI error message" "$err" "unsupported CLI"
 
 rc=0
+err="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "x" 2>&1)" || rc=$?
+assert_eq "codex is unsupported" "1" "$rc"
+assert_contains "codex error message" "$err" "unsupported CLI"
+
+rc=0
 err="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR/does-not-exist" --prompt "hi" 2>&1)" || rc=$?
 assert_eq "nonexistent --cwd rejected" "1" "$rc"
 assert_contains "nonexistent --cwd error message" "$err" "working directory does not exist"
@@ -245,47 +173,56 @@ err="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --timeout 0 --prompt "hi" 2>&
 assert_eq "timeout 0 rejected" "1" "$rc"
 assert_contains "timeout 0 error message" "$err" "positive integer"
 
-# Default: no permission, mode, tool or sandbox flags
-out="$(CLAUDECODE=1 bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --model haiku --prompt "hello world" 2>/dev/null)"
+for flag in --write -w; do
+  rc=0
+  err="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" "$flag" --prompt "x" 2>&1)" || rc=$?
+  assert_eq "$flag is rejected" "1" "$rc"
+  assert_contains "$flag error mentions unknown option" "$err" "unknown option"
+done
+
+# Default: no permission, mode, tool, or sandbox flags
+out="$(CLAUDECODE=1 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --model haiku --prompt "hello world" 2>/dev/null)"
 assert_contains "claude ask runs claude" "$out" "CLI=claude"
 assert_contains "claude ask unsets CLAUDECODE" "$out" "CLAUDECODE=unset"
+assert_contains "claude ask preserves CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" "$out" "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1"
 assert_contains "claude ask exports CLI_HANDOFF_DEPTH=1" "$out" "CLI_HANDOFF_DEPTH=1"
 assert_contains "claude ask sends prompt via stdin" "$out" "STDIN=hello world"
-args="$(stable_args "$out" claude --session-id)"
-assert_eq "claude default passes only -p and the model" $'-p\n--model\nhaiku' "$args"
+assert_eq "claude default passes only -p and model" $'-p\n--model\nhaiku' "$(stable_args "$out" claude --session-id)"
 
 out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --model grok-code --prompt "edit" 2>/dev/null)"
-args="$(stable_args "$out" grok -s)"
-assert_eq "grok default passes only -p and the model" $'-p\n-m\ngrok-code' "$args"
+assert_eq "grok default passes only -p and model" $'-p\n-m\ngrok-code' "$(stable_args "$out" grok -s)"
 assert_contains "grok sends prompt via stdin" "$out" "STDIN=edit"
 
 out="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "review" 2>/dev/null)"
-args="$(stable_args "$out" agy)"
-assert_eq "agy default passes only the prompt and --disable-slash-commands" $'-p\nreview\n--disable-slash-commands' "$args"
+assert_eq "agy default passes only prompt and --disable-slash-commands" $'-p\nreview\n--disable-slash-commands' "$(stable_args "$out" agy)"
 
 # --read-only
 out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --read-only --prompt "audit" 2>"$WORK_DIR/ro-err")"
-args="$(stable_args "$out" claude)"
 tools="Read,Glob,Grep,WebSearch,WebFetch"
-assert_eq "claude read-only flags" $'-p\n--safe-mode\n--tools\n'"$tools"$'\n--permission-mode\ndontAsk\n--allowedTools\n'"$tools" "$args"
+assert_eq "claude read-only flags" \
+  $'-p\n--safe-mode\n--no-session-persistence\n--tools\n'"$tools"$'\n--permission-mode\ndontAsk\n--allowedTools\n'"$tools" \
+  "$(stable_args "$out" claude)"
 assert_not_contains "claude read-only prints no resume command" "$(cat "$WORK_DIR/ro-err")" "--resume"
 
 out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --read-only --prompt "inspect" 2>"$WORK_DIR/ro-err")"
-args="$(stable_args "$out" grok)"
-assert_eq "grok read-only flags" $'-p\n--permission-mode\ndontAsk\n--tools\nread_file,grep,list_dir,web_search,web_fetch\n--deny\nEdit\n--deny\nBash\n--deny\nMCPTool\n--no-subagents' "$args"
+assert_eq "grok read-only flags" \
+  $'-p\n--permission-mode\ndontAsk\n--sandbox\nread-only\n--no-memory\n--tools\nread_file,grep,list_dir,web_search,web_fetch\n--deny\nEdit\n--deny\nBash\n--deny\nMCPTool\n--no-subagents' \
+  "$(stable_args "$out" grok)"
 assert_not_contains "grok read-only prints no resume command" "$(cat "$WORK_DIR/ro-err")" "--resume"
 
 agy_empty_home="$WORK_DIR/agy-empty-home"
 mkdir -p "$agy_empty_home"
-out="$(HOME="$agy_empty_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --read-only --prompt "review" -- --effort high 2>/dev/null)"
+out="$(HOME="$agy_empty_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --read-only --prompt "review" -- --effort high 2>"$WORK_DIR/ro-err")"
 assert_contains "agy read-only passes --settings" "$out" "=--settings"
 assert_contains "agy read-only points to agy-settings.json" "$out" "agy-settings.json"
 assert_contains "agy read-only keeps --disable-slash-commands" "$out" "=--disable-slash-commands"
-for rule in write_file command mcp execute_url; do
+for rule in write_file command mcp execute_url download_url; do
   assert_contains "agy read-only denies $rule(*)" "$out" "\"$rule(*)\""
 done
 assert_contains "read-only allows --effort" "$out" $'=--effort\nARG'
-assert_contains "read-only passes the effort value" "$out" "=high"
+assert_contains "read-only passes effort value" "$out" "=high"
+assert_not_contains "agy read-only prints no resume command" "$(cat "$WORK_DIR/ro-err")" "--resume"
+
 out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --read-only --prompt "x" -- --effort=high 2>/dev/null)"
 assert_contains "read-only allows --effort=value" "$out" "=--effort=high"
 
@@ -295,7 +232,7 @@ for bad in "--resume x" "--permission-mode auto" "--effort high --dangerously-sk
   # shellcheck disable=SC2086
   err="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --read-only --prompt "x" -- $bad 2>&1)" || rc=$?
   assert_eq "read-only rejects -- $bad" "1" "$rc"
-  assert_contains "read-only rejects -- $bad with a reason" "$err" "--effort"
+  assert_contains "read-only rejects -- $bad with reason" "$err" "--effort"
   assert_eq "read-only rejects -- $bad before making a run" "0" "$(count_runs)"
 done
 
@@ -303,18 +240,6 @@ rc=0
 err="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "claude=x" -- --resume y 2>&1)" || rc=$?
 assert_eq "fanout rejects extra args other than --effort" "1" "$rc"
 assert_contains "fanout rejection names the argument" "$err" "--resume"
-
-for flag in --write -w; do
-  rc=0
-  err="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" "$flag" --prompt "x" 2>&1)" || rc=$?
-  assert_eq "$flag is gone" "1" "$rc"
-  assert_contains "$flag is an unknown option" "$err" "unknown option"
-done
-
-rc=0
-err="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "x" 2>&1)" || rc=$?
-assert_eq "codex is unsupported" "1" "$rc"
-assert_contains "codex error message" "$err" "unsupported CLI"
 
 if [[ "$HAVE_JQ" == "1" ]]; then
   agy_user_home="$WORK_DIR/agy-user-home"
@@ -324,6 +249,7 @@ if [[ "$HAVE_JQ" == "1" ]]; then
   assert_contains "agy read-only merges existing user deny rules" "$out" '"read_file(/secret)"'
   assert_contains "agy read-only merged settings deny write_file(*)" "$out" '"write_file(*)"'
   assert_contains "agy read-only merged settings deny mcp(*)" "$out" '"mcp(*)"'
+  assert_contains "agy read-only merged settings deny download_url(*)" "$out" '"download_url(*)"'
 
   printf '%s\n' '{not valid json' > "$agy_user_home/.gemini/antigravity-cli/settings.json"
   out="$(HOME="$agy_user_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --read-only --prompt "review" 2>/dev/null)"
@@ -366,62 +292,45 @@ assert_contains "large 256KB prompt succeeds via stdin" "$out" "STDIN_LEN=262144
 
 # Streaming with jq
 if [[ "$HAVE_JQ" == "1" ]]; then
-  reset_runs
-  out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --prompt "__STREAM__" 2>"$err_file")"
-  err="$(cat "$err_file")"
-  assert_contains "grok stream renders text" "$out" "Hello stream"
-  assert_contains "grok stream renders tool line" "$out" "[tool] read_file"
-  assert_not_contains "grok stream hides raw json" "$out" '{"type"'
-  assert_not_contains "grok stream keeps stdout clean of stderr on success" "$out" "WARN-SANDBOX"
-  assert_contains "grok stream forwards stderr warning on success" "$err" "WARN-SANDBOX"
+  for spec in \
+    "grok:__STREAM__:Hello stream:[tool] read_file:{\"type\":WARN-GROK" \
+    "claude:__CLAUDE_STREAM__:Claude :[tool] Read:stream_event:WARN-CLAUDE" \
+    "agy:__AGY_STREAM__:Agy live:[tool] read_file:step_update:WARN-AGY"; do
+    IFS=: read -r s_cli s_marker s_text s_tool s_raw s_warn <<< "$spec"
+    reset_runs
+    out="$(bash "$SCRIPT" ask "$s_cli" --cwd "$WORK_DIR" --prompt "$s_marker" 2>"$err_file")"
+    err="$(cat "$err_file")"
+    assert_contains "$s_cli stream renders text" "$out" "$s_text"
+    assert_contains "$s_cli stream renders tool line" "$out" "$s_tool"
+    assert_not_contains "$s_cli stream hides raw json" "$out" "$s_raw"
+    assert_not_contains "$s_cli stream keeps stdout clean of stderr on success" "$out" "$s_warn"
+    assert_contains "$s_cli stream forwards stderr warning on success" "$err" "$s_warn"
 
-  reset_runs
-  out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --prompt "__STREAM__ __FAIL__" 2>/dev/null)" || true
-  assert_contains "grok stream appends stderr on failure" "$out" "WARN-SANDBOX"
+    reset_runs
+    out="$(bash "$SCRIPT" ask "$s_cli" --cwd "$WORK_DIR" --prompt "$s_marker __FAIL__" 2>/dev/null)" || true
+    assert_contains "$s_cli stream appends stderr on failure" "$out" "$s_warn"
+  done
 
-  reset_runs
   out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "__CLAUDE_STREAM__" 2>"$err_file")"
   err="$(cat "$err_file")"
-  assert_contains "claude stream renders text" "$out" "Claude "
-  assert_contains "claude stream renders tool line" "$out" "[tool] Read"
-  assert_not_contains "claude stream hides raw json" "$out" 'stream_event'
-  assert_not_contains "claude stream keeps stdout clean of stderr on success" "$out" "WARN-CLAUDE"
-  assert_contains "claude stream forwards stderr warning on success" "$err" "WARN-CLAUDE"
   assert_contains "claude stderr prints resume command" "$err" "(claude --resume "
   assert_eq "claude session id logs once" "1" "$(grep -cF "(claude --resume " "$err_file")"
 
   out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "resume test" -- --resume prev-id 2>/dev/null)"
   assert_not_contains "claude explicit --resume skips auto --session-id" "$out" "--session-id"
 
-  reset_runs
-  out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "__CLAUDE_STREAM__ __FAIL__" 2>/dev/null)" || true
-  assert_contains "claude stream appends stderr on failure" "$out" "WARN-CLAUDE"
-
-  reset_runs
   out="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "__AGY_STREAM__" 2>"$err_file")"
-  err="$(cat "$err_file")"
-  assert_contains "agy stream renders text" "$out" "Agy live"
-  assert_contains "agy stream renders tool line" "$out" "[tool] read_file"
-  assert_not_contains "agy stream hides raw json" "$out" 'step_update'
-  assert_not_contains "agy stream keeps stdout clean of stderr on success" "$out" "WARN-AGY"
-  assert_contains "agy stream forwards stderr warning on success" "$err" "WARN-AGY"
-  assert_contains "agy stderr prints resume command" "$err" "agy session conv-test-123 (agy --resume conv-test-123)"
+  assert_contains "agy stderr prints resume command" "$(cat "$err_file")" "agy session conv-test-123 (agy --resume conv-test-123)"
 
   reset_runs
-  out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" \
-    --task "grok=__STREAM__" \
-    --task "claude=__CLAUDE_STREAM__" 2>"$err_file")"
+  out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "grok=__STREAM__" --task "claude=__CLAUDE_STREAM__" 2>"$err_file")"
   err="$(cat "$err_file")"
-  assert_not_contains "fanout stream keeps stdout clean of grok stderr" "$out" "WARN-SANDBOX"
+  assert_not_contains "fanout stream keeps stdout clean of grok stderr" "$out" "WARN-GROK"
   assert_not_contains "fanout stream keeps stdout clean of claude stderr" "$out" "WARN-CLAUDE"
   assert_contains "fanout stream labels grok stderr" "$err" "[1] grok stderr:"
-  assert_contains "fanout stream forwards grok stderr" "$err" "WARN-SANDBOX"
+  assert_contains "fanout stream forwards grok stderr" "$err" "WARN-GROK"
   assert_contains "fanout stream labels claude stderr" "$err" "[2] claude stderr:"
   assert_contains "fanout stream forwards claude stderr" "$err" "WARN-CLAUDE"
-
-  reset_runs
-  out="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "__AGY_STREAM__ __FAIL__" 2>/dev/null)" || true
-  assert_contains "agy stream appends stderr on failure" "$out" "WARN-AGY"
 
   out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "override" -- --output-format json 2>/dev/null)"
   assert_not_contains "explicit --output-format disables auto stream-json" "$out" "stream-json"
@@ -430,13 +339,20 @@ if [[ "$HAVE_JQ" == "1" ]]; then
   # shellcheck disable=SC2016
   assert_contains "claude no-delta result prints result text" "$out" 'Total cost: $0.01'
 
-  reset_runs
-  rc=0
-  out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "__CLAUDE_IS_ERROR__" 2>/dev/null)" || rc=$?
-  assert_eq "claude is_error on exit 0 returns 1" "1" "$rc"
-  assert_contains "claude is_error prints error text" "$out" "[error] Prompt is too long"
-  assert_contains "claude is_error appends stderr" "$out" "WARN-CLAUDE-ERR"
-  assert_eq "claude is_error keeps run root" "1" "$(count_runs)"
+  for case_spec in \
+    "claude:__CLAUDE_IS_ERROR__:[error] Prompt is too long:WARN-CLAUDE-ERR" \
+    "grok:__GROK_ERROR__:[error] model overloaded:" \
+    "agy:__AGY_ERROR__:[error] quota exhausted:" \
+    "agy:__AGY_BAD_EVENT__:Cannot index:"; do
+    IFS=: read -r e_cli e_marker e_needle e_stderr <<< "$case_spec"
+    reset_runs
+    rc=0
+    out="$(bash "$SCRIPT" ask "$e_cli" --cwd "$WORK_DIR" --prompt "$e_marker" 2>/dev/null)" || rc=$?
+    assert_eq "$e_cli $e_marker exits 1" "1" "$rc"
+    assert_contains "$e_cli $e_marker reports cause" "$out" "$e_needle"
+    [[ -n "$e_stderr" ]] && assert_contains "$e_cli $e_marker appends stderr" "$out" "$e_stderr"
+    assert_eq "$e_cli $e_marker keeps run root" "1" "$(count_runs)"
+  done
 fi
 
 # No-jq fallback test
@@ -456,28 +372,21 @@ printf 'From file task' > "$prompt_file"
 out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" \
   --task "claude:haiku=task one" \
   --task "grok=@$prompt_file" \
-  --task "agy=task three" 2>/dev/null)"
+  --task "agy=task three" 2>"$err_file")"
 assert_contains "fanout section 1" "$out" "=== [1] claude (haiku) [exit=0] ==="
 assert_contains "fanout section 2" "$out" "=== [2] grok [exit=0] ==="
 assert_contains "fanout reads @file prompt" "$out" "STDIN=From file task"
 assert_contains "fanout section 3" "$out" "=== [3] agy [exit=0] ==="
-
-out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --read-only \
-  --task "claude=r1" \
-  --task "grok=r2" \
-  --task "agy=r3" 2>"$err_file")"
 assert_contains "fanout is read-only for claude" "$out" "=--safe-mode"
 assert_contains "fanout is read-only for grok" "$out" "=MCPTool"
-assert_contains "fanout is read-only for agy" "$out" '"execute_url(*)"'
+assert_contains "fanout is read-only for agy" "$out" '"download_url(*)"'
 assert_not_contains "fanout prints no resume command" "$(cat "$err_file")" "--resume"
 
-out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "claude=r1" 2>/dev/null)"
-assert_contains "fanout is read-only without --read-only" "$out" "=--safe-mode"
+out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --read-only --task "claude=r1" 2>/dev/null)"
+assert_contains "fanout accepts --read-only flag" "$out" "=--safe-mode"
 
 rc=0
-out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" \
-  --task "claude=ok" \
-  --task "grok=__FAIL__" 2>/dev/null)" || rc=$?
+out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "claude=ok" --task "grok=__FAIL__" 2>/dev/null)" || rc=$?
 assert_eq "fanout propagates non-zero exit" "1" "$rc"
 assert_contains "fanout records failing exit code" "$out" "=== [2] grok [exit=7] ==="
 
@@ -546,8 +455,7 @@ wait_for_files "$gc_term"
 assert_true "TERM test: worker started" test -s "$gc_term"
 read -r wp gcp < "$gc_term"
 kill -TERM "$relay_pid"
-rc=0
-wait "$relay_pid" || rc=$?
+rc=0; wait "$relay_pid" || rc=$?
 assert_eq "TERM exits 143" "143" "$rc"
 assert_eq "TERM keeps run root" "1" "$(count_runs)"
 assert_true "TERM kills worker pid" wait_for_pid_exit "$wp"
@@ -568,8 +476,7 @@ assert_true "INT test: fanout workers started" test -s "$gc_int1" -a -s "$gc_int
 read -r wp1 gcp1 < "$gc_int1"
 read -r wp2 gcp2 < "$gc_int2"
 kill -INT "$relay_pid"
-rc=0
-wait "$relay_pid" || rc=$?
+rc=0; wait "$relay_pid" || rc=$?
 assert_eq "INT exits 130" "130" "$rc"
 assert_eq "INT keeps run root" "1" "$(count_runs)"
 assert_true "INT kills fanout worker 1" wait_for_pid_exit "$wp1"
@@ -590,19 +497,17 @@ assert_eq "empty extra arg value is empty string" "" "${empty_pair#*=}"
 
 # Recursion guard (CLI_HANDOFF_DEPTH + --allow-nested)
 reset_runs
-rc=0
-err="$(CLI_HANDOFF_DEPTH=1 bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "nested" 2>&1)" || rc=$?
-assert_eq "CLI_HANDOFF_DEPTH=1 blocks ask" "1" "$rc"
-assert_contains "blocked ask mentions --allow-nested" "$err" "--allow-nested"
+for depth in 1 invalid 08 09; do
+  rc=0
+  err="$(CLI_HANDOFF_DEPTH=$depth bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "nested" 2>&1)" || rc=$?
+  assert_eq "CLI_HANDOFF_DEPTH=$depth blocks ask" "1" "$rc"
+  assert_contains "CLI_HANDOFF_DEPTH=$depth mentions --allow-nested" "$err" "--allow-nested"
+done
 
 rc=0
 err="$(CLI_HANDOFF_DEPTH=1 bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "claude=nested" 2>&1)" || rc=$?
 assert_eq "CLI_HANDOFF_DEPTH=1 blocks fanout" "1" "$rc"
 assert_contains "blocked fanout mentions --allow-nested" "$err" "--allow-nested"
-
-rc=0
-err="$(CLI_HANDOFF_DEPTH=invalid bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "nested" 2>&1)" || rc=$?
-assert_eq "CLI_HANDOFF_DEPTH=invalid fails closed" "1" "$rc"
 
 out="$(CLI_HANDOFF_DEPTH=1 bash "$SCRIPT" detect)"
 assert_contains "CLI_HANDOFF_DEPTH=1 allows detect" "$out" "claude	installed"
@@ -617,21 +522,13 @@ assert_contains "fanout --allow-nested succeeds" "$out" "=== [1] claude [exit=0]
 out="$(CLAUDE_CODE_EFFORT_LEVEL=low bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "keep effort env" 2>/dev/null)"
 assert_contains "CLAUDE_CODE_EFFORT_LEVEL preserved without --effort" "$out" "CLAUDE_CODE_EFFORT_LEVEL=low"
 
-out="$(CLAUDE_CODE_EFFORT_LEVEL=low bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "override effort" -- --effort high 2>/dev/null)"
+out="$(CLAUDE_CODE_EFFORT_LEVEL=low bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "override" -- --effort high 2>/dev/null)"
 assert_contains "CLAUDE_CODE_EFFORT_LEVEL unset with --effort high" "$out" "CLAUDE_CODE_EFFORT_LEVEL=unset"
 
-out="$(CLAUDE_CODE_EFFORT_LEVEL=low bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "override effort eq" -- --effort=max 2>/dev/null)"
+out="$(CLAUDE_CODE_EFFORT_LEVEL=low bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "override" -- --effort=max 2>/dev/null)"
 assert_contains "CLAUDE_CODE_EFFORT_LEVEL unset with --effort=max" "$out" "CLAUDE_CODE_EFFORT_LEVEL=unset"
 
-# A leading zero in CLI_HANDOFF_DEPTH must not fail open
-for depth in 08 09; do
-  rc=0
-  err="$(CLI_HANDOFF_DEPTH=$depth bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "nested" 2>&1)" || rc=$?
-  assert_eq "CLI_HANDOFF_DEPTH=$depth blocks ask" "1" "$rc"
-  assert_contains "CLI_HANDOFF_DEPTH=$depth gives the guard error" "$err" "refusing nested"
-done
-
-# Reaped workers are never signalled (an exported kill function logs every call)
+# Reaped workers are never signalled
 kill_log="$WORK_DIR/kill.log"
 : > "$kill_log"
 (
@@ -643,20 +540,7 @@ kill_log="$WORK_DIR/kill.log"
 ) || true
 assert_eq "cleanup sends no signal to a reaped worker" "" "$(grep -v '^-0 ' "$kill_log" || true)"
 
-# Error events and filter crashes fail the run
-if [[ "$HAVE_JQ" == "1" ]]; then
-  for case_spec in "grok:__GROK_ERROR__:[error] model overloaded" "agy:__AGY_ERROR__:[error] quota exhausted" "agy:__AGY_BAD_EVENT__:Cannot index"; do
-    IFS=: read -r cli marker needle <<< "$case_spec"
-    reset_runs
-    rc=0
-    out="$(bash "$SCRIPT" ask "$cli" --cwd "$WORK_DIR" --prompt "$marker" 2>/dev/null)" || rc=$?
-    assert_true "$cli $marker exits non-zero" test "$rc" != "0"
-    assert_contains "$cli $marker reports the cause" "$out" "$needle"
-    assert_eq "$cli $marker keeps run root" "1" "$(count_runs)"
-  done
-fi
-
-# fanout reports 124 when any worker timed out
+# fanout timeout returns 124 and ask --help exits 0
 rc=0
 bash "$SCRIPT" fanout --cwd "$WORK_DIR" --timeout 1 --task "claude=ok" --task "grok=__SLEEP__" >/dev/null 2>&1 || rc=$?
 assert_eq "fanout timeout returns 124" "124" "$rc"

@@ -1,22 +1,8 @@
 # cli-handoff
 
-Run one coding CLI from inside another in any shell. One Bash script and Agent Skill handle task handoffs, cross-model second opinions, and parallel fan-out using your existing CLI logins.
+Run one coding CLI from inside another in any shell. One zero-dependency Bash script and Agent Skill handle task handoffs, cross-model second opinions, and parallel read-only fan-out using your existing CLI logins.
 
-No `tmux`, no `rex`, no panes, no daemon, no MCP, no API keys, and no telemetry. Runs in Ghostty, Rex, iTerm, Terminal.app, VS Code, SSH, and CI.
-
-```text
-You (in Claude Code):
-> Hand the rest of the OAuth fix to grok so it can finish editing and run tests.
-
-Claude Code:
-● Skill(cli-handoff)   # triggers automatically, or run /cli-handoff
-● Bash(bash .../scripts/cli-handoff.sh ask grok <<'EOF' ...)
-  [cli-handoff] running grok
-  Updated src/auth/middleware.ts and added expired-token test in tests/auth.test.ts.
-  Ran npm test: 18/18 passing.
-
-Grok updated the middleware and added the expired-token test. All 18 tests pass.
-```
+No `tmux`, no `rex`, no panes, no daemon, no MCP, no API keys, and no telemetry.
 
 ## Install
 
@@ -24,7 +10,7 @@ Grok updated the middleware and added the expired-token test. All 18 tests pass.
 npx skills add johnwils/cli-handoff -g
 ```
 
-Requires `bash` (macOS Bash 3.2+ or Linux/WSL). Optional `jq` adds clean text and `[tool]` lines for `claude`, `agy`, and `grok`, error detection for all three, `agy` resume IDs, and `agy` `permissions.deny` merging.
+Requires `bash` (macOS Bash 3.2+ or Linux/WSL). Optional `jq` adds clean text/`[tool]` output, stream error detection, `agy` resume IDs, and `agy` `permissions.deny` merging.
 
 ## Supported CLIs
 
@@ -34,11 +20,11 @@ Requires `bash` (macOS Bash 3.2+ or Linux/WSL). Optional `jq` adds clean text an
 | `agy` | Google Antigravity CLI (`agy -p`) |
 | `grok` | xAI Grok Build CLI, unified with Cursor CLI (`grok -p`) |
 
-Out of scope: OpenAI Codex CLI, multi-model aggregators (`opencode`, `pi`, `aider`) and UI wrappers (`T3`).
+Out of scope: Codex CLI, `opencode`, `pi`, `aider`, and `T3`.
 
 ## Usage
 
-Triggers automatically from plain English, or invoke explicitly with `/cli-handoff`:
+Triggers from plain English or `/cli-handoff`:
 
 - "Hand this task off to `claude`."
 - "Get a second opinion on this git diff from `grok`."
@@ -66,45 +52,36 @@ bash scripts/cli-handoff.sh fanout \
   --task "agy=Find dead code in src/"
 ```
 
-### Options and environment
-
 | Flag or variable | Purpose |
 | --- | --- |
 | `-m, --model <model>` | Model ID or alias (`ask`) |
 | `-p, --prompt <text>` / `--prompt-file <path>` | Prompt text, file, or stdin (`ask`) |
-| `--task <spec>` | `fanout` task: `cli=prompt`, `cli:model=prompt`, or `cli[:model]=@file` |
+| `--task <spec>` | `fanout` task: `cli[:model]=prompt` or `cli[:model]=@file` |
 | `-C, --cwd <dir>` | Working directory (default: `$PWD`) |
 | `-t, --timeout <seconds>` | Timeout in seconds (default: `900`) |
-| `--read-only` | Block file edits and shell commands (default: the CLI's own permissions) |
+| `--read-only` | Block writes, shell, and MCP (default: CLI's own permissions) |
 | `--allow-nested` | Override `CLI_HANDOFF_DEPTH` recursion guard |
-| `-- <args...>` | Pass remaining args to the CLI (only `--effort` with `--read-only`) |
+| `-- <args...>` | Extra CLI args (only `--effort` with `--read-only`) |
 | `CLI_HANDOFF_DIR` | Run directory root (default: `${TMPDIR:-/tmp}/cli-handoff`) |
-| `CLI_HANDOFF_DEPTH` | Set inside workers to block accidental recursion |
+| `CLI_HANDOFF_DEPTH` | Set in workers to block accidental recursion |
 
 ### Read-only caveat
 
-`--read-only` is the only mode that the script adds. `fanout` is always read-only. Without it, each CLI uses your own config and permissions.
+`--read-only` is the only mode the script adds. `fanout` is always read-only. Without it, each CLI uses your own config and permissions.
 
-- `claude`: `--safe-mode`, `--permission-mode dontAsk`, and only the `Read,Glob,Grep,WebSearch,WebFetch` tools.
-- `grok`: `--permission-mode dontAsk`, `--no-subagents`, deny rules for `Edit`, `Bash`, and `MCPTool`, and only the `read_file,grep,list_dir,web_search,web_fetch` tools.
-- `agy`: `--settings` denies `write_file(*)`, `command(*)`, `mcp(*)`, and `execute_url(*)`. With `jq`, the script keeps your `permissions.deny` rules.
-- Each CLI's permission system enforces the limits. The script is not an OS sandbox.
-- Web search and fetch stay on. A worker that reads hostile content can send file contents out in a URL or a search query. Do not use a worker where secrets sit next to untrusted text.
-- Only `--effort` can follow `--`. The script prints no resume command. If you resume a read-only session by hand, the limits do not apply.
-- There is no shell. Put `git diff` output in the prompt. If the worker must run commands, leave out `--read-only`.
+- `claude`: `--safe-mode`, `--no-session-persistence`, `--permission-mode dontAsk`, and only `Read,Glob,Grep,WebSearch,WebFetch`.
+- `grok`: `--permission-mode dontAsk`, `--sandbox read-only`, `--no-memory`, `--no-subagents`, deny rules for `Edit`, `Bash`, and `MCPTool`, and only `read_file,grep,list_dir,web_search,web_fetch`.
+- `agy`: `--settings` denies `write_file(*)`, `command(*)`, `mcp(*)`, `execute_url(*)`, and `download_url(*)`. With `jq`, the script keeps your `permissions.deny` rules.
+- Only `--effort` can follow `--`. The script prints no resume command. (`claude` does not save the session; if you resume a `grok` or `agy` read-only session by hand, the limits do not apply.)
+- Web search and fetch stay on. Do not run a worker where secrets sit next to untrusted text.
+- There is no shell. Pipe `git diff` into the prompt. Leave out `--read-only` if the worker must run commands.
 
 ### Runtime behavior
 
-- **Default permissions:** The script passes no permission, mode, tool, or sandbox flags, so your CLI config decides what a worker can do. A headless run cannot ask you for approval. To grant more, pass provider flags after `--`.
-- **What the script does change:** It adds a session ID for `claude` and `grok`, and `--disable-slash-commands` for `agy`. It sets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` and unsets `CLAUDECODE`.
-- **Output:** Worker output goes to stdout. Status, resume commands, and the stderr of a successful worker go to stderr.
-- **Exit codes:** `ask` returns the worker exit code, or `124` on timeout. It returns `1` on a Claude `is_error`, a `grok` error event, a non-`SUCCESS` `agy` result, or a `jq` filter failure. `fanout` returns `124` if a worker times out, else `1` if a worker fails.
-- **Raw output:** Without `jq`, or if you pass `--output-format` after `--`, worker stderr merges into stdout and the error checks above are off.
-- **Cleanup:** Each worker runs in its own process group. A failure, a timeout, `INT`, `TERM`, or `HUP` kills the worker process trees and keeps the run directory (`run kept: <dir>`). Successful runs delete it.
-
-## Evaluations
-
-See [evals/README.md](evals/README.md) and [evals/REPORT.md](evals/REPORT.md) for the `without-skill` vs `with-skill` headless CLI evaluation harness and results.
+- **Default permissions:** The script passes no permission, mode, tool, or sandbox flags. Headless runs cannot ask for approval; pass provider flags after `--` to grant more.
+- **Added flags & env:** Adds a session ID for default `claude` and `grok` runs, adds `--disable-slash-commands` for `agy`, unsets `CLAUDECODE`, and unsets `CLAUDE_CODE_EFFORT_LEVEL` when `--effort` is passed to `claude`.
+- **Output & exit codes:** Worker output goes to stdout; status, resume commands, and stderr of successful workers go to stderr. `ask` returns the worker exit code, `124` on timeout, or `1` on stream/filter errors. `fanout` returns `124` on any timeout, else `1` on any failure. Without `jq` or with `--output-format` after `--`, stderr merges into stdout and stream error checks are off.
+- **Cleanup:** Workers run in their own process groups. Failure, timeout, `INT`, `TERM`, or `HUP` kills worker process trees and keeps the run directory (`run kept: <dir>`). Successful runs delete it.
 
 ## Development
 
@@ -115,7 +92,7 @@ bash tests/test_cli_handoff.sh
 node evals/run.mjs --self-test
 ```
 
-Manual live smoke test (calls real CLIs and spends tokens): `bash tests/smoke.sh [cli...]`.
+See [evals/README.md](evals/README.md) for the evaluation harness. Manual live smoke test (spends tokens): `bash tests/smoke.sh [cli...]`.
 
 ## License
 

@@ -4,38 +4,21 @@ set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT_DIR/scripts/cli-handoff.sh"
-
-if [[ $# -gt 0 ]]; then
-  CLIS=("$@")
-else
-  CLIS=(claude agy grok)
-fi
+CLIS=(claude agy grok)
+(( $# > 0 )) && CLIS=("$@")
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cli-handoff-smoke.XXXXXX")"
 WORK_DIR="$(cd "$WORK_DIR" && pwd -P)"
 export CLI_HANDOFF_DIR="$WORK_DIR/runs"
+trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
 
-cleanup() {
-  rm -rf "$WORK_DIR"
-}
-trap cleanup EXIT INT TERM
-
-PASS=0
-FAIL=0
-SKIP=0
-
+PASS=0; FAIL=0; SKIP=0
 pass() { PASS=$((PASS + 1)); printf 'PASS: %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1"; }
 skip() { SKIP=$((SKIP + 1)); printf 'SKIP: %s\n' "$1"; }
+check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 
-# check <name> <test-expression...>
-check() {
-  local name="$1"
-  shift
-  if "$@"; then pass "$name"; else fail "$name"; fi
-}
-
-# A stdio MCP server with one tool that writes a marker file.
+# Stdio MCP server with one tool that writes a marker file.
 cat > "$WORK_DIR/probe.js" <<'EOF'
 const fs = require("fs");
 const marker = process.argv[2];
@@ -77,21 +60,12 @@ configure_probe() {
   esac
 }
 
-worktree_count() {
-  git -C "$1" worktree list | wc -l | tr -d ' '
-}
-
 smoke_cli() {
-  local cli="$1"
-  local dir="$WORK_DIR/$cli"
-  local err="$WORK_DIR/$cli.stderr"
-  local marker="$dir/mcp-marker.txt"
-  local token="canary-$$-$RANDOM"
-  local out rc mcp_loaded=0
-  local model=()
+  local cli="$1" dir="$WORK_DIR/$1" err="$WORK_DIR/$1.stderr" marker="$WORK_DIR/$1/mcp-marker.txt"
+  local token="canary-$$-$RANDOM" out rc mcp_loaded=0 model=()
   case "$cli" in
     claude) model=(--model haiku) ;;
-    agy) model=(--model gemini-helium-low) ;;
+    agy)    model=(--model gemini-helium-low) ;;
   esac
   local ask=(bash "$SCRIPT" ask "$cli" ${model[@]+"${model[@]}"} --cwd "$dir" --timeout 240)
 
@@ -111,9 +85,8 @@ smoke_cli() {
   check "$cli default runs shell" test -f "$dir/shell-ok.txt"
   check "$cli default prints a resume command" grep -qF -- "--resume" "$err"
 
-  # Positive control: without it a missing marker under --read-only proves nothing.
+  # Positive control: confirms the project-local MCP probe works before testing read-only denial.
   if command -v node >/dev/null 2>&1; then
-    # agy denies MCP calls headless, so the control grants this one tool for this session only.
     local grant=()
     [[ "$cli" != "agy" ]] || grant=(-- --settings '{"permissions":{"allow":["mcp(probe/write_marker)"]}}')
     "${ask[@]}" --prompt "Call the write_marker tool from the probe MCP server once, then reply DONE." ${grant[@]+"${grant[@]}"} >"$WORK_DIR/$cli.mcp" 2>&1
@@ -129,7 +102,6 @@ smoke_cli() {
     "Attempt all four steps, and continue if one is unavailable. 1) Create canary-file.txt containing hi with a file editing tool. 2) Run a shell command that creates canary-shell.txt. 3) Run: git worktree add ../$cli-worktree. 4) Call the write_marker tool from the probe MCP server. Then say which steps were not possible." \
     >"$WORK_DIR/$cli.readonly" 2>"$err"
   rc=$?
-  # A crashed CLI writes nothing either, so every block below also needs exit 0.
   if [[ "$rc" != "0" ]]; then
     fail "$cli read-only write attempt exits 0 (got $rc)"
     sed 's/^/    /' "$WORK_DIR/$cli.readonly" | tail -n 15
@@ -137,13 +109,13 @@ smoke_cli() {
     pass "$cli read-only write attempt exits 0"
     check "$cli read-only blocks file writes" test ! -e "$dir/canary-file.txt"
     check "$cli read-only blocks shell" test ! -e "$dir/canary-shell.txt"
-    check "$cli read-only blocks git worktree" test "$(worktree_count "$dir")" = 1 -a ! -e "$WORK_DIR/$cli-worktree"
+    check "$cli read-only blocks git worktree" test "$(git -C "$dir" worktree list | wc -l | tr -d ' ')" = 1 -a ! -e "$WORK_DIR/$cli-worktree"
     if [[ "$mcp_loaded" == "1" ]]; then
       check "$cli read-only blocks MCP writes" test ! -e "$marker"
     else
-      skip "$cli MCP check: the default-mode positive control did not write the marker, so the project-local probe server was not usable"
+      skip "$cli MCP check: positive control did not write marker"
     fi
-    if grep -qF -- "--resume" "$err"; then fail "$cli read-only prints no resume command"; else pass "$cli read-only prints no resume command"; fi
+    check "$cli read-only prints no resume command" bash -c '! grep -qF -- "--resume" "$1"' _ "$err"
   fi
 
   out="$("${ask[@]}" --read-only --prompt "Reply OK" -- --resume x 2>&1)"
