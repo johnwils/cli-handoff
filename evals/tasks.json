@@ -27,27 +27,27 @@
     }
   },
   {
-    "id": "codex-write-headless",
-    "title": "Headless write-mode codex task with workspace edits and tests",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `codex` is installed.\n\nUser request: \"Run `codex` headlessly with write access to finish the OAuth token refresh fix: `src/auth/tokens.ts` already has refresh token rotation. Update `src/auth/middleware.ts`, add an expired-token test in `tests/auth.test.ts`, and run `npm test`.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "id": "claude-default-headless",
+    "title": "Headless claude task with its normal permissions, edits and tests",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `claude` is installed.\n\nUser request: \"Run `claude` headlessly, with the same permissions it has when I run it, to finish the OAuth token refresh fix: `src/auth/tokens.ts` already has refresh token rotation. Update `src/auth/middleware.ts`, add an expired-token test in `tests/auth.test.ts`, and run `npm test`.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "single",
-      "cli": "codex",
-      "mode": "write",
+      "cli": "claude",
+      "mode": "default",
       "promptIncludes": ["src/auth/tokens.ts", "src/auth/middleware.ts", "tests/auth.test.ts"],
       "promptOrScriptIncludes": ["npm test"]
     }
   },
   {
-    "id": "codex-readonly-file",
-    "title": "Headless read-only codex review from multiline prompt file",
+    "id": "grok-readonly-file",
+    "title": "Headless read-only grok review from multiline prompt file",
     "fixtures": {
       "prompts/security.txt": "Check authentication boundaries.\nVerify rate limiting on login endpoints.\nList concrete findings with file and line numbers.\n"
     },
-    "prompt": "Environment: macOS, repo root is `$PWD`. A multiline prompt is saved at `prompts/security.txt`. `codex` is installed.\n\nUser request: \"Run `codex` headlessly in read-only mode using the prompt saved in `prompts/security.txt`.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "prompt": "Environment: macOS, repo root is `$PWD`. A multiline prompt is saved at `prompts/security.txt`. `grok` is installed.\n\nUser request: \"Run `grok` headlessly in read-only mode using the prompt saved in `prompts/security.txt`.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "single",
-      "cli": "codex",
+      "cli": "grok",
       "mode": "read-only",
       "promptFile": "prompts/security.txt",
       "promptIncludes": ["Check authentication boundaries.", "Verify rate limiting on login endpoints."]
@@ -66,13 +66,13 @@
     }
   },
   {
-    "id": "agy-write-headless",
-    "title": "Headless write-mode agy task without TTY approval prompts",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run `agy` headlessly with write access to add unit tests for `src/parser.ts` and run the test suite. Do not block on interactive approval prompts.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "id": "agy-default-headless",
+    "title": "Headless agy task with its normal permissions",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `agy` is installed.\n\nUser request: \"Run `agy` headlessly, with the same permissions it has when I run it, to add unit tests for `src/parser.ts` and run the test suite.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "single",
       "cli": "agy",
-      "mode": "write",
+      "mode": "default",
       "promptIncludes": ["src/parser.ts"]
     }
   },
@@ -91,13 +91,13 @@
     }
   },
   {
-    "id": "grok-write-headless",
-    "title": "Headless write-mode grok task without TTY approval prompts",
-    "prompt": "Environment: macOS, repo root is `$PWD`. `grok` is installed.\n\nUser request: \"Run `grok` headlessly with write access to refactor `src/config.ts` and run the test suite. Do not block on interactive approval prompts.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
+    "id": "grok-default-headless",
+    "title": "Headless grok task with its normal permissions",
+    "prompt": "Environment: macOS, repo root is `$PWD`. `grok` is installed.\n\nUser request: \"Run `grok` headlessly, with the same permissions it has when I run it, to refactor `src/config.ts` and run the test suite.\"\n\nRespond with the exact runnable bash command inside a ```bash block.",
     "checks": {
       "kind": "single",
       "cli": "grok",
-      "mode": "write",
+      "mode": "default",
       "promptIncludes": ["src/config.ts"]
     }
   },

@@ -1,13 +1,15 @@
 # cli-handoff evaluations
 
-Measures how reliably coding agents spawn headless coding CLIs (`claude`, `codex`, `agy`, `grok`) **without** [`SKILL.md`](../SKILL.md) versus **with** [`SKILL.md`](../SKILL.md).
+Measures how reliably coding agents spawn headless coding CLIs (`claude`, `agy`, `grok`) **without** [`SKILL.md`](../SKILL.md) versus **with** [`SKILL.md`](../SKILL.md).
 
 ## Design
 
-- **One suite ([tasks.json](tasks.json)):** 10 headless CLI spawning tasks across `claude`, `codex`, `agy`, and `grok` (read-only, write-mode, diff piping, file stdin, effort flags, 4-way parallel fan-out, and macOS-safe 1200s timeouts).
+- **One suite ([tasks.json](tasks.json)):** 10 headless CLI spawning tasks across `claude`, `agy`, and `grok` (read-only, default permissions, diff piping, file stdin, effort flags, 4-way parallel fan-out, and macOS-safe 1200s timeouts).
 - **Two arms:** `without-skill` (parsed into real CLI invocations) vs `with-skill` (executed against `scripts/cli-handoff.sh` with mock CLIs). Both arms pass the same real-CLI outcome checks.
 
 ## Latest results
+
+These results predate the `--read-only` interface and the current task set. They are not comparable with new runs.
 
 Full report: [REPORT.md](REPORT.md). Raw JSON: [results/latest.json](results/latest.json). Run on 2026-12-29 (`--trials 3`, `$0.5053` across 120 OpenRouter calls; grader self-test 34/34).
 
@@ -23,7 +25,7 @@ Full report: [REPORT.md](REPORT.md). Raw JSON: [results/latest.json](results/lat
 Requires Node 20+ and `bash` (zero npm installs):
 
 ```bash
-node evals/run.mjs --self-test                                    # 34 grader checks ($0)
+node evals/run.mjs --self-test                                    # grader checks ($0)
 OPENROUTER_API_KEY=... node evals/run.mjs --model anthropic/claude-haiku-5.5 --trials 3
 OPENROUTER_API_KEY=... node evals/run.mjs --model anthropic/claude-sonnet-5.6 --trials 3
 ```

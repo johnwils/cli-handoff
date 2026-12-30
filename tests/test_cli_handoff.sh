@@ -19,7 +19,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-for cli in claude codex agy grok; do
+for cli in claude agy grok; do
   cat > "$MOCK_DIR/$cli" <<EOF
 #!/usr/bin/env bash
 printf 'CLI=%s\n' "$cli"
@@ -184,6 +184,11 @@ wait_for_files() {
   done
 }
 
+# The CLI's own arguments, one per line, without the ARGn= prefix
+cli_args() {
+  printf '%s\n' "$1" | sed -n 's/^ARG[0-9]*=//p'
+}
+
 # Help & detect
 out="$(bash "$SCRIPT" --help)"
 assert_contains "help shows 900s default timeout" "$out" "default: 900"
@@ -194,7 +199,7 @@ out="$(bash "$SCRIPT" detect)"
 assert_not_contains "detect drops rex" "$out" "rex	"
 assert_not_contains "detect drops tmux" "$out" "tmux	"
 assert_contains "detect finds claude" "$out" "claude	installed"
-assert_contains "detect finds codex" "$out" "codex	installed"
+assert_not_contains "detect drops codex" "$out" "codex"
 assert_contains "detect finds agy" "$out" "agy	installed"
 assert_contains "detect finds grok" "$out" "grok	installed"
 
@@ -229,89 +234,110 @@ set -e
 assert_eq "timeout 0 rejected" "1" "$rc"
 assert_contains "timeout 0 error message" "$err" "positive integer"
 
-# Claude read-only & write
+# Default: no permission, mode, tool or sandbox flags
 out="$(CLAUDECODE=1 bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --model haiku --prompt "hello world" 2>/dev/null)"
 assert_contains "claude ask runs claude" "$out" "CLI=claude"
 assert_contains "claude ask unsets CLAUDECODE" "$out" "CLAUDECODE=unset"
 assert_contains "claude ask exports CLI_HANDOFF_DEPTH=1" "$out" "CLI_HANDOFF_DEPTH=1"
-assert_contains "claude ask uses -p" "$out" "ARG1=-p"
-assert_contains "claude ask passes --model" "$out" "ARG2=--model"
-assert_contains "claude ask passes model" "$out" "ARG3=haiku"
-assert_contains "claude ask passes --disallowedTools" "$out" "ARG4=--disallowedTools"
-assert_contains "claude read-only blocks Edit,Write,NotebookEdit,Bash" "$out" "ARG5=Edit,Write,NotebookEdit,Bash"
 assert_contains "claude ask sends prompt via stdin" "$out" "STDIN=hello world"
+args="$(cli_args "$out" | grep -vE '^(--session-id|[0-9a-f-]{36}|--output-format|stream-json|--verbose|--include-partial-messages)$')"
+assert_eq "claude default passes only -p and the model" $'-p\n--model\nhaiku' "$args"
 
-out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --write --prompt "edit" 2>/dev/null)"
-assert_contains "claude write uses --permission-mode" "$out" "ARG2=--permission-mode"
-assert_contains "claude write uses auto" "$out" "ARG3=auto"
-assert_not_contains "claude write omits --disallowedTools" "$out" "--disallowedTools"
+out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --model grok-code --prompt "edit" 2>/dev/null)"
+args="$(cli_args "$out" | grep -vE '^(-s|[0-9a-f-]{36}|--output-format|streaming-json)$')"
+assert_eq "grok default passes only -p and the model" $'-p\n-m\ngrok-code' "$args"
+assert_contains "grok sends prompt via stdin" "$out" "STDIN=edit"
 
-# Codex read-only & write
-out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "audit" 2>/dev/null)"
-assert_contains "codex read-only uses exec" "$out" "ARG1=exec"
-assert_contains "codex read-only uses -s read-only" "$out" "ARG3=read-only"
-assert_contains "codex read-only uses - for stdin" "$out" "ARG4=-"
-assert_contains "codex read-only sends prompt via stdin" "$out" "STDIN=audit"
+out="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "review" 2>/dev/null)"
+args="$(cli_args "$out" | grep -vE '^(--output-format|stream-json)$')"
+assert_eq "agy default passes only the prompt and --disable-slash-commands" $'-p\nreview\n--disable-slash-commands' "$args"
 
-out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --model o4-mini --write --prompt "fix bug" 2>/dev/null)"
-assert_contains "codex write passes model" "$out" "ARG3=o4-mini"
-assert_contains "codex write uses workspace-write" "$out" "ARG5=workspace-write"
-assert_contains "codex write uses - for stdin prompt" "$out" "ARG6=-"
-assert_contains "codex write sends prompt via stdin" "$out" "STDIN=fix bug"
+# --read-only
+out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --read-only --prompt "audit" 2>"$WORK_DIR/ro-err")"
+args="$(cli_args "$out" | grep -vE '^(--output-format|stream-json|--verbose|--include-partial-messages)$')"
+tools="Read,Glob,Grep,WebSearch,WebFetch"
+assert_eq "claude read-only flags" $'-p\n--safe-mode\n--tools\n'"$tools"$'\n--permission-mode\ndontAsk\n--allowedTools\n'"$tools" "$args"
+assert_not_contains "claude read-only prints no resume command" "$(cat "$WORK_DIR/ro-err")" "--resume"
 
-# Agy read-only & write
+out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --read-only --prompt "inspect" 2>"$WORK_DIR/ro-err")"
+args="$(cli_args "$out" | grep -vE '^(--output-format|streaming-json)$')"
+assert_eq "grok read-only flags" $'-p\n--permission-mode\ndontAsk\n--tools\nread_file,grep,list_dir,web_search,web_fetch\n--deny\nEdit\n--deny\nBash\n--deny\nMCPTool\n--no-subagents' "$args"
+assert_not_contains "grok read-only prints no resume command" "$(cat "$WORK_DIR/ro-err")" "--resume"
+
 agy_empty_home="$WORK_DIR/agy-empty-home"
 mkdir -p "$agy_empty_home"
-out="$(HOME="$agy_empty_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "review" -- --effort high 2>/dev/null)"
-assert_contains "agy read-only passes --settings" "$out" "ARG3=--settings"
+out="$(HOME="$agy_empty_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --read-only --prompt "review" -- --effort high 2>/dev/null)"
+assert_contains "agy read-only passes --settings" "$out" "=--settings"
 assert_contains "agy read-only points to agy-settings.json" "$out" "agy-settings.json"
-assert_contains "agy read-only denies write_file(*)" "$out" '"write_file(*)"'
-assert_contains "agy read-only denies command(*)" "$out" '"command(*)"'
-assert_contains "agy passthrough flag works" "$out" "=--effort"
-assert_contains "agy passthrough value works" "$out" "=high"
+assert_contains "agy read-only keeps --disable-slash-commands" "$out" "=--disable-slash-commands"
+for rule in write_file command mcp execute_url; do
+  assert_contains "agy read-only denies $rule(*)" "$out" "\"$rule(*)\""
+done
+assert_contains "read-only allows --effort" "$out" $'=--effort\nARG'
+assert_contains "read-only passes the effort value" "$out" "=high"
+out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --read-only --prompt "x" -- --effort=high 2>/dev/null)"
+assert_contains "read-only allows --effort=value" "$out" "=--effort=high"
 
-out="$(bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --write --prompt "edit" 2>/dev/null)"
-assert_contains "agy write uses --dangerously-skip-permissions" "$out" "ARG3=--dangerously-skip-permissions"
-assert_not_contains "agy write omits --settings" "$out" "--settings"
-assert_not_contains "agy write omits --mode" "$out" "--mode"
+for bad in "--resume x" "--permission-mode auto" "--effort high --dangerously-skip-permissions" "--effort" "--effort --resume"; do
+  reset_runs
+  set +e
+  # shellcheck disable=SC2086
+  err="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --read-only --prompt "x" -- $bad 2>&1)"
+  rc=$?
+  set -e
+  assert_eq "read-only rejects -- $bad" "1" "$rc"
+  assert_contains "read-only rejects -- $bad with a reason" "$err" "--effort"
+  assert_eq "read-only rejects -- $bad before making a run" "0" "$(count_runs)"
+done
+
+set +e
+err="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "claude=x" -- --resume y 2>&1)"
+rc=$?
+set -e
+assert_eq "fanout rejects extra args other than --effort" "1" "$rc"
+assert_contains "fanout rejection names the argument" "$err" "--resume"
+
+for flag in --write -w; do
+  set +e
+  err="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" "$flag" --prompt "x" 2>&1)"
+  rc=$?
+  set -e
+  assert_eq "$flag is gone" "1" "$rc"
+  assert_contains "$flag is an unknown option" "$err" "unknown option"
+done
+
+set +e
+err="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "x" 2>&1)"
+rc=$?
+set -e
+assert_eq "codex is unsupported" "1" "$rc"
+assert_contains "codex error message" "$err" "unsupported CLI"
 
 if [[ "$HAVE_JQ" == "1" ]]; then
   agy_user_home="$WORK_DIR/agy-user-home"
   mkdir -p "$agy_user_home/.gemini/antigravity-cli"
   printf '%s\n' '{"permissions":{"allow":["mcp(test/tool)"],"deny":["read_file(/secret)"]}}' > "$agy_user_home/.gemini/antigravity-cli/settings.json"
-  out="$(HOME="$agy_user_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "review" 2>/dev/null)"
+  out="$(HOME="$agy_user_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --read-only --prompt "review" 2>/dev/null)"
   assert_contains "agy read-only merges existing user deny rules" "$out" '"read_file(/secret)"'
   assert_contains "agy read-only merged settings deny write_file(*)" "$out" '"write_file(*)"'
-  assert_contains "agy read-only merged settings deny command(*)" "$out" '"command(*)"'
+  assert_contains "agy read-only merged settings deny mcp(*)" "$out" '"mcp(*)"'
 
   printf '%s\n' '{not valid json' > "$agy_user_home/.gemini/antigravity-cli/settings.json"
-  out="$(HOME="$agy_user_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --prompt "review" 2>/dev/null)"
+  out="$(HOME="$agy_user_home" bash "$SCRIPT" ask agy --cwd "$WORK_DIR" --read-only --prompt "review" 2>/dev/null)"
   assert_contains "agy read-only falls back on invalid user settings.json" "$out" '"command(*)"'
 fi
 
-# Grok read-only & write
+# Default runs keep a resumable session
 reset_runs
 err_file="$WORK_DIR/stderr.txt"
 out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --prompt "inspect" 2>"$err_file")"
 err="$(cat "$err_file")"
-assert_contains "grok read-only allows only read tools" "$out" "ARG2=--tools"
-assert_contains "grok read-only tool list" "$out" "ARG3=Read,Glob,Grep"
-assert_contains "grok read-only auto-approves" "$out" "ARG4=--always-approve"
-assert_contains "grok read-only uses sandbox" "$out" "ARG6=read-only"
-assert_contains "grok read-only sends prompt via stdin" "$out" "STDIN=inspect"
 sid="$(printf '%s\n' "$out" | sed -n '/^ARG[0-9]*=-s$/{n;s/^ARG[0-9]*=//;p;}')"
 uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 assert_eq "grok gets lowercase uuid session id" "yes" "$([[ "$sid" =~ $uuid_re ]] && echo yes || echo no)"
 assert_contains "stderr prints grok --resume command" "$err" "grok session $sid (grok --resume $sid)"
 assert_eq "grok session id logs once" "1" "$(grep -cF "grok session $sid" "$err_file")"
 assert_eq "exit 0 prunes run root" "0" "$(count_runs)"
-
-out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --write --model grok-code --prompt "edit" 2>/dev/null)"
-assert_contains "grok write uses -p" "$out" "ARG1=-p"
-assert_contains "grok write passes model" "$out" "ARG3=grok-code"
-assert_contains "grok write uses --permission-mode" "$out" "ARG4=--permission-mode"
-assert_contains "grok write uses auto" "$out" "ARG5=auto"
-assert_contains "grok write sends prompt via stdin" "$out" "STDIN=edit"
 
 out="$(bash "$SCRIPT" ask grok --cwd "$WORK_DIR" --prompt "resume test" -- --resume prev-id 2>/dev/null)"
 assert_not_contains "grok explicit --resume skips auto -s" "$out" "=-s"
@@ -323,7 +349,7 @@ out="$(printf '%s' "$multiline_prompt" | bash "$SCRIPT" ask claude --cwd "$WORK_
 # shellcheck disable=SC2016
 assert_contains "multiline prompt preserves quotes and vars" "$out" 'Line 2 with `backticks` and $HOME'
 
-for stdin_cli in claude codex grok; do
+for stdin_cli in claude grok; do
   trailing_file="$WORK_DIR/trailing-${stdin_cli}.txt"
   printf 'hello\n\n' > "$trailing_file"
   out="$(bash "$SCRIPT" ask "$stdin_cli" --cwd "$WORK_DIR" --prompt-file "$trailing_file" 2>/dev/null)"
@@ -441,11 +467,17 @@ assert_contains "fanout section 2" "$out" "=== [2] grok [exit=0] ==="
 assert_contains "fanout reads @file prompt" "$out" "STDIN=From file task"
 assert_contains "fanout section 3" "$out" "=== [3] agy [exit=0] ==="
 
-out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --write \
-  --task "claude=w1" \
-  --task "agy=w2" 2>/dev/null)"
-assert_contains "fanout --write passes auto to claude" "$out" "ARG3=auto"
-assert_contains "fanout --write passes dangerously-skip-permissions to agy" "$out" "ARG3=--dangerously-skip-permissions"
+out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --read-only \
+  --task "claude=r1" \
+  --task "grok=r2" \
+  --task "agy=r3" 2>"$err_file")"
+assert_contains "fanout is read-only for claude" "$out" "=--safe-mode"
+assert_contains "fanout is read-only for grok" "$out" "=MCPTool"
+assert_contains "fanout is read-only for agy" "$out" '"execute_url(*)"'
+assert_not_contains "fanout prints no resume command" "$(cat "$err_file")" "--resume"
+
+out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" --task "claude=r1" 2>/dev/null)"
+assert_contains "fanout is read-only without --read-only" "$out" "=--safe-mode"
 
 set +e
 out="$(bash "$SCRIPT" fanout --cwd "$WORK_DIR" \
@@ -571,7 +603,7 @@ mkdir -p "$WORK_DIR/relsub" "$WORK_DIR/relruns"
 out="$(cd "$WORK_DIR" && CLI_HANDOFF_DIR="relruns" bash "$SCRIPT" ask claude --cwd relsub --prompt "rel cwd" 2>/dev/null)"
 assert_contains "relative --cwd and CLI_HANDOFF_DIR work" "$out" "CWD=$(cd "$WORK_DIR/relsub" && pwd)"
 
-out="$(bash "$SCRIPT" ask codex --cwd "$WORK_DIR" --prompt "hi" -- --flag "" --next 2>/dev/null)"
+out="$(bash "$SCRIPT" ask claude --cwd "$WORK_DIR" --prompt "hi" -- --flag "" --next 2>/dev/null)"
 assert_contains "empty extra arg is preserved" "$out" $'=--flag\nARG'
 assert_contains "arg after empty extra arg stays intact" "$out" "=--next"
 empty_pair="$(printf '%s\n' "$out" | grep -A1 '^ARG[0-9]*=--flag$' | tail -n 1)"

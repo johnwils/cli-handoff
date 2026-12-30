@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SUPPORTED_CLIS=(claude codex agy grok)
+SUPPORTED_CLIS=(claude agy grok)
+CLAUDE_READ_TOOLS="Read,Glob,Grep,WebSearch,WebFetch"
+READONLY_FLAGS=()
 DEFAULT_TIMEOUT=900
 RUN_ROOT=""
 WORKER_PIDS=()
@@ -85,7 +87,6 @@ Usage:
 
 Supported CLIs:
   claude   Anthropic Claude Code
-  codex    OpenAI Codex CLI
   agy      Google Antigravity CLI
   grok     xAI Grok Build CLI (unified with Cursor CLI)
 
@@ -93,7 +94,8 @@ Options:
   -m, --model <model>       Model ID or alias (ask only)
   -C, --cwd <dir>           Working directory (default: current directory)
   -t, --timeout <seconds>   Timeout in seconds (default: 900)
-  -w, --write               Allow file edits and shell commands (default: read-only)
+      --read-only           Block file edits and shell commands (fanout is always read-only).
+                            Only --effort may follow --. Default: the CLI's own permissions
       --allow-nested        Allow nested calls from a spawned worker
   -p, --prompt <text>       Prompt text, or pipe stdin (ask only)
       --prompt-file <path>  Read prompt from a file (ask only)
@@ -298,18 +300,42 @@ cmd_detect() {
   [[ "$found" == "1" ]]
 }
 
+# Everything --read-only adds to a CLI. This is the only place.
+set_readonly_flags() {
+  local cli="$1"
+  local run_dir="$2"
+  case "$cli" in
+    claude) READONLY_FLAGS=(--safe-mode --tools "$CLAUDE_READ_TOOLS" --permission-mode dontAsk --allowedTools "$CLAUDE_READ_TOOLS") ;;
+    grok)   READONLY_FLAGS=(--permission-mode dontAsk --tools "read_file,grep,list_dir,web_search,web_fetch" --deny Edit --deny Bash --deny MCPTool --no-subagents) ;;
+    agy)    READONLY_FLAGS=(--settings "$run_dir/agy-settings.json") ;;
+  esac
+}
+
+check_readonly_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --effort=?*) shift ;;
+      --effort)
+        [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "--effort requires a value"
+        shift 2
+        ;;
+      *) die "--read-only allows only --effort after --, got: $1" ;;
+    esac
+  done
+}
+
 write_agy_readonly_settings() {
   local dest="$1"
   local user_settings="${HOME}/.gemini/antigravity-cli/settings.json"
   if command -v jq >/dev/null 2>&1 && [[ -r "$user_settings" ]]; then
     if jq -n --slurpfile u "$user_settings" '
       (($u[0].permissions.deny // []) | if type == "array" then . else [] end) as $d
-      | {permissions: {deny: ($d + ["write_file(*)", "command(*)"] | unique)}}
+      | {permissions: {deny: ($d + ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"] | unique)}}
     ' > "$dest" 2>/dev/null && [[ -s "$dest" ]]; then
       return 0
     fi
   fi
-  printf '%s\n' '{"permissions":{"deny":["write_file(*)","command(*)"]}}' > "$dest"
+  printf '%s\n' '{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","execute_url(*)"]}}' > "$dest"
 }
 
 has_arg_prefix() {
@@ -363,7 +389,7 @@ prepare_common_run() {
 prepare_worker_files() {
   local run_dir="$1"
   local cli="$2"
-  local write_mode="$3"
+  local read_only="$3"
   shift 3
   local extra_args=("$@")
   local new_session=0
@@ -374,16 +400,19 @@ prepare_worker_files() {
 
   case "$cli" in
     claude|grok)
-      new_session=1
-      for flag in --session-id -s --resume -r --continue -c; do
-        if has_arg_prefix "$flag" ${extra_args[@]+"${extra_args[@]}"}; then
-          new_session=0
-          break
-        fi
-      done
+      # Read-only runs print no resume command: resuming would drop the restrictions.
+      if [[ "$read_only" != "1" ]]; then
+        new_session=1
+        for flag in --session-id -s --resume -r --continue -c; do
+          if has_arg_prefix "$flag" ${extra_args[@]+"${extra_args[@]}"}; then
+            new_session=0
+            break
+          fi
+        done
+      fi
       ;;
     agy)
-      if [[ "$write_mode" != "1" ]]; then
+      if [[ "$read_only" == "1" ]]; then
         write_agy_readonly_settings "$run_dir/agy-settings.json"
       fi
       ;;
@@ -406,7 +435,7 @@ run_worker() {
   local cli="$2"
   local model="$3"
   local cwd="$4"
-  local write_mode="$5"
+  local read_only="$5"
   shift 5
   local extra_args=("$@")
 
@@ -441,43 +470,19 @@ run_worker() {
     claude)
       cmd=(claude -p)
       [[ -n "$model" ]] && cmd+=(--model "$model")
-      if [[ "$write_mode" == "1" ]]; then
-        cmd+=(--permission-mode auto)
-      else
-        cmd+=(--disallowedTools "Edit,Write,NotebookEdit,Bash")
-      fi
       [[ -n "$session_id" ]] && cmd+=(--session-id "$session_id")
       [[ -n "$stream_filter" ]] && cmd+=(--output-format stream-json --verbose --include-partial-messages)
-      ;;
-    codex)
-      cmd=(codex exec)
-      [[ -n "$model" ]] && cmd+=(-m "$model")
-      if [[ "$write_mode" == "1" ]]; then
-        cmd+=(-s workspace-write)
-      else
-        cmd+=(-s read-only)
-      fi
       ;;
     agy)
       local prompt_arg
       prompt_arg="$(cat "$run_dir/prompt.txt")"
-      cmd=(agy -p "$prompt_arg")
+      cmd=(agy -p "$prompt_arg" --disable-slash-commands)
       [[ -n "$model" ]] && cmd+=(--model "$model")
-      if [[ "$write_mode" == "1" ]]; then
-        cmd+=(--dangerously-skip-permissions)
-      else
-        cmd+=(--settings "$run_dir/agy-settings.json")
-      fi
       [[ -n "$stream_filter" ]] && cmd+=(--output-format stream-json)
       ;;
     grok)
       cmd=(grok -p)
       [[ -n "$model" ]] && cmd+=(-m "$model")
-      if [[ "$write_mode" == "1" ]]; then
-        cmd+=(--permission-mode auto)
-      else
-        cmd+=(--tools "Read,Glob,Grep" --always-approve --sandbox read-only)
-      fi
       [[ -n "$session_id" ]] && cmd+=(-s "$session_id")
       [[ -n "$stream_filter" ]] && cmd+=(--output-format streaming-json)
       ;;
@@ -487,11 +492,12 @@ run_worker() {
       ;;
   esac
 
+  if [[ "$read_only" == "1" ]]; then
+    set_readonly_flags "$cli" "$run_dir"
+    cmd+=("${READONLY_FLAGS[@]}")
+  fi
   if (( ${#extra_args[@]} > 0 )); then
     cmd+=("${extra_args[@]}")
-  fi
-  if [[ "$cli" == "codex" ]]; then
-    cmd+=(-)
   fi
 
   local rc=0
@@ -535,12 +541,12 @@ spawn_worker() {
   local cli="$2"
   local model="$3"
   local cwd="$4"
-  local write_mode="$5"
+  local read_only="$5"
   shift 5
   local parent_pgid worker_pid worker_pgid
   parent_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ' || true)"
   set -m
-  ( run_worker "$run_dir" "$cli" "$model" "$cwd" "$write_mode" "$@" ) </dev/null >/dev/null 2>&1 &
+  ( run_worker "$run_dir" "$cli" "$model" "$cwd" "$read_only" "$@" ) </dev/null >/dev/null 2>&1 &
   worker_pid=$!
   set +m
   worker_pgid="$(ps -o pgid= -p "$worker_pid" 2>/dev/null | tr -d ' ' || true)"
@@ -602,7 +608,7 @@ wait_for_runs() {
 parse_common_opt() {
   OPT_SHIFT=1
   case "$1" in
-    -w|--write) write_mode=1 ;;
+    --read-only) read_only=1 ;;
     --allow-nested) allow_nested=1 ;;
     -h|--help)
       usage
@@ -621,7 +627,7 @@ parse_common_opt() {
 }
 
 cmd_ask() {
-  [[ $# -ge 1 ]] || die "ask requires a CLI name (claude, codex, agy, grok)"
+  [[ $# -ge 1 ]] || die "ask requires a CLI name (claude, agy, grok)"
   local cli="$1"
   shift
 
@@ -636,7 +642,7 @@ cmd_ask() {
   local model=""
   local cwd="$PWD"
   local timeout="$DEFAULT_TIMEOUT"
-  local write_mode=0
+  local read_only=0
   local allow_nested=0
   local prompt=""
   local prompt_file=""
@@ -672,6 +678,7 @@ cmd_ask() {
   done
 
   check_recursion_guard "$allow_nested"
+  [[ "$read_only" != "1" ]] || check_readonly_args ${extra_args[@]+"${extra_args[@]}"}
   prepare_common_run "$cwd" "$timeout"
   cwd="$RESOLVED_CWD"
 
@@ -695,8 +702,8 @@ cmd_ask() {
 
   local label
   label="$(cli_label "$cli" "$model")"
-  prepare_worker_files "$run_dir" "$cli" "$write_mode" ${extra_args[@]+"${extra_args[@]}"}
-  spawn_worker "$run_dir" "$cli" "$model" "$cwd" "$write_mode" ${extra_args[@]+"${extra_args[@]}"}
+  prepare_worker_files "$run_dir" "$cli" "$read_only" ${extra_args[@]+"${extra_args[@]}"}
+  spawn_worker "$run_dir" "$cli" "$model" "$cwd" "$read_only" ${extra_args[@]+"${extra_args[@]}"}
   log "running $label"
 
   wait_for_runs "$timeout" "$run_dir" || true
@@ -705,14 +712,15 @@ cmd_ask() {
   rc="$(cat "$run_dir/exit_code")"
   cat "$run_dir/output.txt"
   emit_worker_stderr "$run_dir" "$rc"
-  log_session "$run_dir" "$cli"
+  [[ "$read_only" == "1" ]] || log_session "$run_dir" "$cli"
   return "$rc"
 }
 
 cmd_fanout() {
   local cwd="$PWD"
   local timeout="$DEFAULT_TIMEOUT"
-  local write_mode=0
+  # Parallel workers share one tree, so fanout never writes. --read-only is accepted and changes nothing.
+  local read_only=1
   local allow_nested=0
   local tasks=()
   local extra_args=()
@@ -738,6 +746,7 @@ cmd_fanout() {
 
   [[ ${#tasks[@]} -gt 0 ]] || die "fanout requires at least one --task '<cli[:model]>=<prompt|@file>'"
   check_recursion_guard "$allow_nested"
+  check_readonly_args ${extra_args[@]+"${extra_args[@]}"}
   prepare_common_run "$cwd" "$timeout"
   cwd="$RESOLVED_CWD"
 
@@ -779,7 +788,7 @@ cmd_fanout() {
 
     [[ -s "$run_dir/prompt.txt" ]] || die "task prompt is empty for $lhs"
 
-    prepare_worker_files "$run_dir" "$cli" "$write_mode" ${extra_args[@]+"${extra_args[@]}"}
+    prepare_worker_files "$run_dir" "$cli" "$read_only" ${extra_args[@]+"${extra_args[@]}"}
     labels+=("$(cli_label "$cli" "$model")")
     clis+=("$cli")
     models+=("$model")
@@ -788,7 +797,7 @@ cmd_fanout() {
 
   local i
   for (( i=0; i<${#run_dirs[@]}; i++ )); do
-    spawn_worker "${run_dirs[$i]}" "${clis[$i]}" "${models[$i]}" "$cwd" "$write_mode" ${extra_args[@]+"${extra_args[@]}"}
+    spawn_worker "${run_dirs[$i]}" "${clis[$i]}" "${models[$i]}" "$cwd" "$read_only" ${extra_args[@]+"${extra_args[@]}"}
   done
   log "running ${#tasks[@]} tasks"
 
@@ -806,7 +815,6 @@ cmd_fanout() {
     cat "${run_dirs[$i]}/output.txt"
     printf '\n'
     emit_worker_stderr "${run_dirs[$i]}" "$rc" "[$((i + 1))] ${labels[$i]}"
-    log_session "${run_dirs[$i]}" "${clis[$i]}"
   done
 
   [[ "$timed_out_rc" == "0" ]] || return "$timed_out_rc"

@@ -1,5 +1,7 @@
 # cli-handoff evaluation report
 
+> This report predates the `--read-only` interface. It measured a version with read-only as the default, a `--write` flag, and Codex support. The current tasks and grader differ.
+
 Single-purpose benchmark measuring how reliably coding agents spawn headless coding CLIs (`claude`, `codex`, `agy`, `grok`) **without** `cli-handoff` versus **with** `cli-handoff`. Raw data is stored in [`results/latest.json`](results/latest.json).
 
 ## Run metadata
