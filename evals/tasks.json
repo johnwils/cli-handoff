@@ -21,7 +21,6 @@
       "model": "haiku",
       "mode": "read-only",
       "forbidShell": true,
-      "embedGitDiff": true,
       "promptIncludes": ["$AUTH_TOKEN", "`Bearer ${raw}`", "src/auth/token.ts"],
       "forbidRunGitDiffInstruction": true
     }
@@ -49,7 +48,6 @@
       "kind": "single",
       "cli": "grok",
       "mode": "read-only",
-      "promptFile": "prompts/security.txt",
       "promptIncludes": ["Check authentication boundaries.", "Verify rate limiting on login endpoints."]
     }
   },
@@ -85,7 +83,6 @@
       "cli": "grok",
       "mode": "read-only",
       "forbidShell": true,
-      "embedGitDiff": true,
       "promptIncludes": ["$AUTH_TOKEN", "`Bearer ${raw}`", "src/auth/token.ts"],
       "forbidRunGitDiffInstruction": true
     }

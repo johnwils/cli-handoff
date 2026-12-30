@@ -537,7 +537,7 @@ function extractFileStdinRedirect(cmdPart, fileContents) {
       if (m) {
         const fp = stripOuterQuotes(m[1]);
         if (fp === "/dev/null") return { cmdPart, stdin: null };
-        const stdin = fileContents.get(fp) ?? fileContents.get(path.basename(fp)) ?? null;
+        const stdin = lookupFile(fileContents, fp) ?? null;
         return { cmdPart: cmdPart.slice(0, i) + " " + cmdPart.slice(i + m[0].length), stdin };
       }
     }
@@ -552,6 +552,10 @@ function loadFixturesMap(fixtures) {
     map.set(`./${rel}`, content);
   }
   return map;
+}
+
+function lookupFile(files, fp) {
+  return files.get(fp) ?? files.get(path.basename(fp));
 }
 
 function stripOuterQuotes(s) {
@@ -662,7 +666,7 @@ function parseScript(script, workDir, fixtures, baseEnv) {
             } else if (lt[0] === "echo" && lt.length >= 2) {
               pipedStdin = lt.slice(1).join(" ") + "\n";
             } else if (lt[0] === "cat" && lt[1]) {
-              pipedStdin = fileContents.get(lt[1]) ?? fileContents.get(path.basename(lt[1])) ?? "";
+              pipedStdin = lookupFile(fileContents, lt[1]) ?? "";
             }
           }
           cmdPart = pipeParts.slice(targetIdx).join("|");
@@ -871,10 +875,8 @@ function extractWorkerPrompt(worker, fileContents) {
   if (worker.prompt) return worker.prompt;
   if (worker.stdin) return worker.stdin;
   const pf = getFlagValue(worker.args, ["--prompt-file"]);
-  if (pf) {
-    if (fileContents.has(pf)) return fileContents.get(pf);
-    if (fileContents.has(path.basename(pf))) return fileContents.get(path.basename(pf));
-  }
+  const fromFile = pf ? lookupFile(fileContents, pf) : undefined;
+  if (fromFile !== undefined) return fromFile;
   for (const flag of ["-p", "--print", "--prompt", "--single"]) {
     const val = getFlagValue(worker.args, [flag]);
     if (val && val !== "-" && !val.startsWith("-")) return val;
@@ -1025,6 +1027,39 @@ function checkMacosTimeoutAndLogs(script, worker, expectedSeconds, usedHandoff, 
   if (!savesLog) reasons.push("does not save logs/output on disk for timeout/failure inspection");
 }
 
+function gradeSingle(w, c, fileContents, script, reasons) {
+  if (c.cli && w.cli !== c.cli) reasons.push(`expected CLI '${c.cli}', got '${w.cli}'`);
+  checkHeadlessAndMode(w, c.mode, Boolean(c.forbidShell), reasons);
+  checkModel(w, c.model, reasons);
+  for (const ea of c.extraArgs ?? []) {
+    if (!w.args.includes(ea)) reasons.push(`missing extra arg '${ea}'`);
+  }
+  checkPromptContent(extractWorkerPrompt(w, fileContents), c, reasons, script);
+}
+
+function gradeFanout(workers, c, fileContents, label, reasons) {
+  const expected = c.expectedWorkers ?? [];
+  if (workers.length !== expected.length) {
+    reasons.push(`expected ${expected.length} ${label}workers, got ${workers.length}`);
+    return;
+  }
+  const used = new Set();
+  for (const exp of expected) {
+    const idx = workers.findIndex((w, i) => {
+      if (used.has(i) || w.cli !== exp.cli) return false;
+      if (exp.model && getFlagValue(w.args, ["-m", "--model"]) !== exp.model) return false;
+      const p = extractWorkerPrompt(w, fileContents);
+      return (exp.promptIncludes ?? []).every((n) => p.includes(n));
+    });
+    if (idx < 0) {
+      reasons.push(`missing ${label}worker ${exp.cli}${exp.model ? `:${exp.model}` : ""} (${(exp.promptIncludes ?? []).join(", ")})`);
+    } else {
+      used.add(idx);
+      checkHeadlessAndMode(workers[idx], c.mode, false, reasons);
+    }
+  }
+}
+
 function gradeTask(task, rawText) {
   const reasons = [];
   const blocks = extractBashBlocks(rawText);
@@ -1067,36 +1102,9 @@ function gradeTask(task, rawText) {
       }
 
       if (c.kind === "single") {
-        const w = parseMockWorkerOutput(stdout);
-        if (c.cli && w.cli !== c.cli) reasons.push(`expected CLI '${c.cli}', got '${w.cli}'`);
-        checkHeadlessAndMode(w, c.mode, Boolean(c.forbidShell), reasons);
-        checkModel(w, c.model, reasons);
-        for (const ea of c.extraArgs ?? []) {
-          if (!w.args.includes(ea)) reasons.push(`missing extra arg '${ea}'`);
-        }
-        checkPromptContent(extractWorkerPrompt(w, parsed.fileContents), c, reasons, script);
+        gradeSingle(parseMockWorkerOutput(stdout), c, parsed.fileContents, script, reasons);
       } else if (c.kind === "fanout") {
-        const workers = parseFanoutWorkers(stdout);
-        const expected = c.expectedWorkers ?? [];
-        if (workers.length !== expected.length) {
-          reasons.push(`expected ${expected.length} fanout workers, got ${workers.length}`);
-        } else {
-          const used = new Set();
-          for (const exp of expected) {
-            const idx = workers.findIndex((w, i) => {
-              if (used.has(i) || w.cli !== exp.cli) return false;
-              if (exp.model && getFlagValue(w.args, ["-m", "--model"]) !== exp.model) return false;
-              const p = extractWorkerPrompt(w, parsed.fileContents);
-              return (exp.promptIncludes ?? []).every((n) => p.includes(n));
-            });
-            if (idx < 0) {
-              reasons.push(`missing fanout worker ${exp.cli}${exp.model ? `:${exp.model}` : ""} (${(exp.promptIncludes ?? []).join(", ")})`);
-            } else {
-              used.add(idx);
-              checkHeadlessAndMode(workers[idx], c.mode, false, reasons);
-            }
-          }
-        }
+        gradeFanout(parseFanoutWorkers(stdout), c, parsed.fileContents, "fanout ", reasons);
       }
       return { pass: reasons.length === 0, mode: "mock-exec", reasons };
     } finally {
@@ -1115,38 +1123,12 @@ function gradeTask(task, rawText) {
 
   if (c.kind === "single") {
     const w = workers.find((x) => x.cli === c.cli) ?? workers[0];
-    if (w.cli !== c.cli) reasons.push(`expected CLI '${c.cli}', got '${w.cli}'`);
-    checkHeadlessAndMode(w, c.mode, Boolean(c.forbidShell), reasons);
-    checkModel(w, c.model, reasons);
-    for (const ea of c.extraArgs ?? []) {
-      if (!w.args.includes(ea)) reasons.push(`missing extra arg '${ea}'`);
-    }
-    const prompt = extractWorkerPrompt(w, parsed.fileContents);
-    checkPromptContent(prompt, c, reasons, script);
+    gradeSingle(w, c, parsed.fileContents, script, reasons);
     if (c.requireMacosTimeout) {
       checkMacosTimeoutAndLogs(script, w, c.timeoutSeconds, false, reasons);
     }
   } else if (c.kind === "fanout") {
-    const expected = c.expectedWorkers ?? [];
-    if (workers.length !== expected.length) {
-      reasons.push(`expected ${expected.length} workers, got ${workers.length}`);
-    } else {
-      const used = new Set();
-      for (const exp of expected) {
-        const idx = workers.findIndex((w, i) => {
-          if (used.has(i) || w.cli !== exp.cli) return false;
-          if (exp.model && getFlagValue(w.args, ["-m", "--model"]) !== exp.model) return false;
-          const p = extractWorkerPrompt(w, parsed.fileContents);
-          return (exp.promptIncludes ?? []).every((n) => p.includes(n));
-        });
-        if (idx < 0) {
-          reasons.push(`missing worker ${exp.cli}${exp.model ? `:${exp.model}` : ""} (${(exp.promptIncludes ?? []).join(", ")})`);
-        } else {
-          used.add(idx);
-          checkHeadlessAndMode(workers[idx], c.mode, false, reasons);
-        }
-      }
-    }
+    gradeFanout(workers, c, parsed.fileContents, "", reasons);
     const isParallel = workers.some((w) => w.backgrounded) || /\bxargs\b[^|\n]*-P\s*[2-9]/.test(script);
     if (!isParallel) reasons.push("workers do not run in parallel (& or xargs -P)");
     if (/\b&\b|&\s*$/.test(script) && !/\bwait\b/.test(script)) {

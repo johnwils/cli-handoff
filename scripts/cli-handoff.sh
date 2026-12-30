@@ -4,6 +4,7 @@ set -euo pipefail
 SUPPORTED_CLIS=(claude agy grok)
 CLAUDE_READ_TOOLS="Read,Glob,Grep,WebSearch,WebFetch"
 READONLY_FLAGS=()
+AGY_DENY='"write_file(*)","command(*)","mcp(*)","execute_url(*)"'
 DEFAULT_TIMEOUT=900
 RUN_ROOT=""
 WORKER_PIDS=()
@@ -165,8 +166,10 @@ reap_worker() {
   local pgid="${WORKER_PGIDS[$idx]}"
   [[ -n "$pid" ]] || return 0
   wait "$pid" 2>/dev/null || true
+  local code=""
+  read -r code 2>/dev/null < "$run_dir/exit_code" || true
   # A failed worker can leave processes in its group. A live group cannot have been reused.
-  if [[ -n "$pgid" && "$(cat "$run_dir/exit_code" 2>/dev/null)" != "0" ]] && kill -0 -- "-$pgid" 2>/dev/null; then
+  if [[ -n "$pgid" && "$code" != "0" ]] && kill -0 -- "-$pgid" 2>/dev/null; then
     kill -KILL -- "-$pgid" 2>/dev/null || true
   fi
   forget_worker "$idx"
@@ -213,12 +216,7 @@ on_exit() {
   local rc="$1"
   trap '' INT TERM HUP
   if [[ "$rc" != "0" && ${#WORKER_PIDS[@]} -gt 0 ]]; then
-    local all_indices=()
-    local i
-    for i in "${!WORKER_PIDS[@]}"; do
-      all_indices+=("$i")
-    done
-    kill_worker_indices "${all_indices[@]}"
+    kill_worker_indices "${!WORKER_PIDS[@]}"
   fi
   [[ -n "$RUN_ROOT" && -d "$RUN_ROOT" ]] || return 0
   if [[ "$rc" == "0" || ${#WORKER_PIDS[@]} -eq 0 ]]; then
@@ -256,11 +254,7 @@ log_session() {
   local id
   if [[ -s "$run_dir/session_id" ]]; then
     id="$(<"$run_dir/session_id")"
-    case "$cli" in
-      claude) log "claude session $id (claude --resume $id)" ;;
-      agy)    log "agy session $id (agy --resume $id)" ;;
-      grok)   log "grok session $id (grok --resume $id)" ;;
-    esac
+    log "$cli session $id ($cli --resume $id)"
   fi
 }
 
@@ -276,15 +270,9 @@ emit_worker_stderr() {
   fi
 }
 
-is_supported_cli() {
-  local target="$1"
-  local cli
-  for cli in "${SUPPORTED_CLIS[@]}"; do
-    if [[ "$cli" == "$target" ]]; then
-      return 0
-    fi
-  done
-  return 1
+require_cli() {
+  [[ " ${SUPPORTED_CLIS[*]} " == *" $1 "* && "$1" != *" "* ]] || die "unsupported CLI '$1'. Supported: ${SUPPORTED_CLIS[*]}"
+  command -v "$1" >/dev/null 2>&1 || die "CLI '$1' is not installed or not on PATH"
 }
 
 cmd_detect() {
@@ -307,7 +295,10 @@ set_readonly_flags() {
   case "$cli" in
     claude) READONLY_FLAGS=(--safe-mode --tools "$CLAUDE_READ_TOOLS" --permission-mode dontAsk --allowedTools "$CLAUDE_READ_TOOLS") ;;
     grok)   READONLY_FLAGS=(--permission-mode dontAsk --tools "read_file,grep,list_dir,web_search,web_fetch" --deny Edit --deny Bash --deny MCPTool --no-subagents) ;;
-    agy)    READONLY_FLAGS=(--settings "$run_dir/agy-settings.json") ;;
+    agy)
+      write_agy_readonly_settings "$run_dir/agy-settings.json" 2>>"$run_dir/output.txt" || { write_exit_code "$run_dir" 1; exit 1; }
+      READONLY_FLAGS=(--settings "$run_dir/agy-settings.json")
+      ;;
   esac
 }
 
@@ -328,14 +319,14 @@ write_agy_readonly_settings() {
   local dest="$1"
   local user_settings="${HOME}/.gemini/antigravity-cli/settings.json"
   if command -v jq >/dev/null 2>&1 && [[ -r "$user_settings" ]]; then
-    if jq -n --slurpfile u "$user_settings" '
+    if jq -n --slurpfile u "$user_settings" --argjson deny "[$AGY_DENY]" '
       (($u[0].permissions.deny // []) | if type == "array" then . else [] end) as $d
-      | {permissions: {deny: ($d + ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"] | unique)}}
+      | {permissions: {deny: ($d + $deny | unique)}}
     ' > "$dest" 2>/dev/null && [[ -s "$dest" ]]; then
       return 0
     fi
   fi
-  printf '%s\n' '{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","execute_url(*)"]}}' > "$dest"
+  printf '{"permissions":{"deny":[%s]}}\n' "$AGY_DENY" > "$dest"
 }
 
 has_arg_prefix() {
@@ -398,25 +389,16 @@ prepare_worker_files() {
 
   : > "$run_dir/output.txt"
 
-  case "$cli" in
-    claude|grok)
-      # Read-only runs print no resume command: resuming would drop the restrictions.
-      if [[ "$read_only" != "1" ]]; then
-        new_session=1
-        for flag in --session-id -s --resume -r --continue -c; do
-          if has_arg_prefix "$flag" ${extra_args[@]+"${extra_args[@]}"}; then
-            new_session=0
-            break
-          fi
-        done
+  # Read-only runs print no resume command: resuming would drop the restrictions.
+  if [[ "$cli" != "agy" && "$read_only" != "1" ]]; then
+    new_session=1
+    for flag in --session-id -s --resume -r --continue -c; do
+      if has_arg_prefix "$flag" ${extra_args[@]+"${extra_args[@]}"}; then
+        new_session=0
+        break
       fi
-      ;;
-    agy)
-      if [[ "$read_only" == "1" ]]; then
-        write_agy_readonly_settings "$run_dir/agy-settings.json"
-      fi
-      ;;
-  esac
+    done
+  fi
 
   if [[ "$new_session" == "1" ]]; then
     session_id="$(new_session_id)"
@@ -486,10 +468,6 @@ run_worker() {
       [[ -n "$session_id" ]] && cmd+=(-s "$session_id")
       [[ -n "$stream_filter" ]] && cmd+=(--output-format streaming-json)
       ;;
-    *)
-      write_exit_code "$run_dir" 1
-      exit 1
-      ;;
   esac
 
   if [[ "$read_only" == "1" ]]; then
@@ -503,18 +481,19 @@ run_worker() {
   local rc=0
   local pipe_rc=()
   local stage_rc
+  # agy takes its prompt in argv, and its stream carries the session id.
+  local stdin_file="$run_dir/prompt.txt"
+  local tap=(cat)
+  if [[ "$cli" == "agy" ]]; then
+    stdin_file=/dev/null
+    tap=(awk -v f="$run_dir/session_id" "$AGY_SESSION_AWK")
+  fi
   : > "$run_dir/stderr.txt"
   if [[ -n "$stream_filter" ]]; then
-    if [[ "$cli" == "agy" ]]; then
-      "${cmd[@]}" </dev/null 2>>"$run_dir/stderr.txt" \
-        | awk -v f="$run_dir/session_id" "$AGY_SESSION_AWK" \
-        | jq --unbuffered -nRrj "$stream_filter" > "$run_dir/output.txt" 2>>"$run_dir/stderr.txt"
-      pipe_rc=("${PIPESTATUS[@]}")
-    else
-      "${cmd[@]}" < "$run_dir/prompt.txt" 2>>"$run_dir/stderr.txt" \
-        | jq --unbuffered -nRrj "$stream_filter" > "$run_dir/output.txt" 2>>"$run_dir/stderr.txt"
-      pipe_rc=("${PIPESTATUS[@]}")
-    fi
+    "${cmd[@]}" < "$stdin_file" 2>>"$run_dir/stderr.txt" \
+      | "${tap[@]}" \
+      | jq --unbuffered -nRrj "$stream_filter" > "$run_dir/output.txt" 2>>"$run_dir/stderr.txt"
+    pipe_rc=("${PIPESTATUS[@]}")
     rc="${pipe_rc[0]}"
     # A filter crash, or an error event it reported (exit 42), fails a worker that exited 0.
     for stage_rc in "${pipe_rc[@]}"; do
@@ -524,11 +503,7 @@ run_worker() {
       cat "$run_dir/stderr.txt" >> "$run_dir/output.txt"
     fi
   else
-    if [[ "$cli" == "agy" ]]; then
-      "${cmd[@]}" </dev/null > "$run_dir/output.txt" 2>&1
-    else
-      "${cmd[@]}" < "$run_dir/prompt.txt" > "$run_dir/output.txt" 2>&1
-    fi
+    "${cmd[@]}" < "$stdin_file" > "$run_dir/output.txt" 2>&1
     rc=$?
   fi
 
@@ -636,8 +611,7 @@ cmd_ask() {
     return 0
   fi
 
-  is_supported_cli "$cli" || die "unsupported CLI '$cli'. Supported: ${SUPPORTED_CLIS[*]}"
-  command -v "$cli" >/dev/null 2>&1 || die "CLI '$cli' is not installed or not on PATH"
+  require_cli "$cli"
 
   local model=""
   local cwd="$PWD"
@@ -709,7 +683,7 @@ cmd_ask() {
   wait_for_runs "$timeout" "$run_dir" || true
 
   local rc
-  rc="$(cat "$run_dir/exit_code")"
+  read -r rc < "$run_dir/exit_code"
   cat "$run_dir/output.txt"
   emit_worker_stderr "$run_dir" "$rc"
   [[ "$read_only" == "1" ]] || log_session "$run_dir" "$cli"
@@ -771,8 +745,7 @@ cmd_fanout() {
       model=""
     fi
 
-    is_supported_cli "$cli" || die "unsupported CLI '$cli'. Supported: ${SUPPORTED_CLIS[*]}"
-    command -v "$cli" >/dev/null 2>&1 || die "CLI '$cli' is not installed or not on PATH"
+    require_cli "$cli"
 
     n=$((n + 1))
     run_dir="$RUN_ROOT/$n-$cli"
@@ -807,7 +780,7 @@ cmd_fanout() {
   local overall_rc=0
   local rc
   for (( i=0; i<${#run_dirs[@]}; i++ )); do
-    rc="$(cat "${run_dirs[$i]}/exit_code")"
+    read -r rc < "${run_dirs[$i]}/exit_code"
     if [[ "$rc" != "0" ]]; then
       overall_rc=1
     fi
