@@ -11,17 +11,23 @@ One zero-dependency Bash script (`scripts/cli-handoff.sh`) runs `claude`, `codex
 
 ## Done-check
 
-Run before every commit (CI runs all checks on Ubuntu and macOS):
+Run the CI-backed checks before every commit (CI runs them on Ubuntu and macOS):
 
 ```bash
 bash -n scripts/cli-handoff.sh tests/test_cli_handoff.sh tests/smoke.sh
 shellcheck scripts/cli-handoff.sh tests/test_cli_handoff.sh tests/smoke.sh
+diff -u <(sed -n '/^### Read-only caveat$/,$p' SKILL.md) <(sed -n '/^### Read-only caveat$/,/^### Runtime behavior$/p' README.md | sed '$d' | sed '${/^$/d;}')
+diff -u <(sed -n '/^```text$/,/^```$/p' SKILL.md) <(sed -n '/^```text$/,/^```$/p' README.md)
 bash tests/test_cli_handoff.sh
-bash tests/smoke.sh --flags-only
+/bin/bash tests/test_cli_handoff.sh   # macOS Bash 3.2
 node evals/run.mjs --self-test
 ```
 
-On macOS, also run `/bin/bash tests/test_cli_handoff.sh` (Bash 3.2).
+Run the local-only check when local CLIs are installed (does not run in CI):
+
+```bash
+bash tests/smoke.sh --flags-only
+```
 
 ## Invariants
 
